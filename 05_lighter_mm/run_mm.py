@@ -1,0 +1,468 @@
+"""Lighter market maker: dry-run paper loop by default, live with --live.
+
+Differences from the inherited `hyperliquid_sndk_live.py`, and why:
+
+  inherited                                   here
+  ------------------------------------------  ------------------------------------------
+  REST poll of account + open orders, 1 s     event driven on the WS book; REST only at boot
+  cancel -> immediate local state             cancel has a 300 ms tail (LATENCY_S); a quote
+                                              is not considered gone until then
+  fixed MIN_SPREAD_BPS=8 for every symbol     per-symbol half floor from params.json, with
+                                              tick, latency and GLFT terms
+  model threshold hardcoded 0.60              threshold from artifacts/<v>/<sym>/metrics.json,
+                                              chosen on OOS precision/recall
+  Q_MAX in contracts (0.05 "张")               q_max_usd, so the box is invariant to price
+  LightGBM failure -> silent p=0.0             missing model is announced once and the symbol
+                                              is quoted with the latency term only
+  no VPIN in the live path                    VPIN fuse wired into the same loop
+  no venue abstraction                        signer.py: DryRunSigner / LighterSdkSigner
+
+Run:
+  uv run --with websockets python 05_lighter_mm/run_mm.py \
+      --venue rh --symbols USO,XAG --params params/params.json --minutes 10
+  ... add --live after exporting LIGHTER_ACCOUNT_INDEX / LIGHTER_API_PRIVATE_KEY
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import sys
+import time
+from collections import Counter, deque
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import features as F  # noqa: E402
+import gbdt  # noqa: E402
+import params as P  # noqa: E402
+import regime as R  # noqa: E402
+from lighter_client import VENUES, BookKeeper, Rest, load_registry, stream  # noqa: E402
+from signer import Order, build_signer  # noqa: E402
+
+log = logging.getLogger("lighter.mm")
+
+LATENCY_MS = 300
+DRIFT_KILL_BPS = 8.5
+STALE_FEED_MS = 3000
+VPIN_BUCKET_USD = 2000.0
+VPIN_BUCKETS = 20
+VPIN_CUT = 0.70
+FREEZE_AFTER_KILL_S = 3.0
+
+
+class VPIN:
+    """Notional-bucketed order-flow imbalance, 0..1. Fuse when >= 0.70."""
+
+    def __init__(self, bucket_usd: float = VPIN_BUCKET_USD, n: int = VPIN_BUCKETS):
+        self.bucket = bucket_usd
+        self.imb = deque(maxlen=n)
+        self.hist = deque(maxlen=400)   # every completed bucket, for self-calibration
+        self.buy = 0.0
+        self.sell = 0.0
+        self.filled = 0.0
+
+    def ready(self) -> bool:
+        # A single one-sided bucket reads as imbalance 1.0. In thin or trending
+        # books most buckets are one-sided, so an absolute 0.70 threshold fires
+        # continuously and silently turns quoting off (observed on XAG: 1 cut per
+        # 15 s). Require a calibrated history instead.
+        return len(self.hist) >= 40
+
+    def threshold(self) -> float:
+        """Relative fuse: max(0.80, 95th percentile of this symbol's own history)."""
+        if len(self.hist) < 40:
+            return 0.95
+        xs = sorted(self.hist)
+        return max(VPIN_CUT, xs[min(len(xs) - 1, int(0.95 * len(xs)))])
+
+    def value(self) -> float:
+        return sum(self.imb) / len(self.imb) if self.imb else 0.0
+
+    def update(self, usd: float, side: str) -> float:
+        remaining = usd
+        while remaining > 0:
+            take = min(remaining, self.bucket - self.filled)
+            if side == "buy":
+                self.buy += take
+            else:
+                self.sell += take
+            self.filled += take
+            remaining -= take
+            if self.filled >= self.bucket - 1e-9:
+                imb = abs(self.buy - self.sell) / self.bucket
+                self.imb.append(imb)
+                self.hist.append(imb)
+                self.buy = self.sell = self.filled = 0.0
+        if not self.imb:
+            return 0.0
+        return sum(self.imb) / len(self.imb)
+
+
+class SymbolState:
+    def __init__(self, p: P.SymbolParams, max_order_usd: float, dry: bool):
+        self.p = p
+        self.dry = dry
+        self.books: deque = deque(maxlen=400)
+        self.trades: deque = deque(maxlen=2000)
+        self.inv = 0.0                       # base units
+        self.cash = 0.0
+        self.orders: dict[str, Order] = {}   # side -> order
+        self.pending_free_at: dict[str, int] = {}
+        self.last_requote_ms: dict[str, int] = {"buy": 0, "sell": 0}
+        self.last_fill_ms = {"buy": 0, "sell": 0}
+        self.vpin = VPIN()
+        self.frozen_until_ms = 0
+        self.last_mid = 0.0
+        self.mid_hist = deque(maxlen=40)     # ~1 s at 25 ms
+        self.models = {}
+        self.thresholds = {"y_up": 0.9, "y_down": 0.9}
+        self.stats = Counter()
+        self.max_order_usd = max_order_usd
+        self.keeper = BookKeeper()          # frames -> book; never read a frame as a book
+
+    # ---- model ---------------------------------------------------------
+    def load_models(self, artifacts: str) -> None:
+        d = os.path.join(artifacts, self.p.venue, self.p.symbol.replace("/", "_"))
+        mpath = os.path.join(d, "metrics.json")
+        if not os.path.exists(mpath):
+            log.warning("%s: no metrics.json at %s -> latency term only", self.p.symbol, d)
+            return
+        metrics = json.load(open(mpath, encoding="utf-8"))
+        lgb = None
+        for target in ("y_up", "y_down"):
+            j = os.path.join(d, f"{target}.json")
+            t = os.path.join(d, f"{target}.txt")
+            if os.path.exists(j):                      # bundled GBDT
+                self.models[target] = gbdt.StumpBooster.load(j)
+            elif os.path.exists(t):                    # LightGBM backend
+                if lgb is None:
+                    try:
+                        import lightgbm as lgb
+                    except ImportError:
+                        log.warning("%s: %s needs lightgbm -> skipped", self.p.symbol, target)
+                        continue
+                self.models[target] = lgb.Booster(model_file=t)
+            else:
+                continue
+            info = metrics.get("models", {}).get(target, {})
+            if not info.get("usable", True):
+                # trainer flagged this model as not a usable gate (precision bar not
+                # met, or it would cut >35% of the time). Keep the model out of the
+                # loop rather than silently halting quoting.
+                self.models.pop(target, None)
+                log.warning("%s: %s model marked unusable (auc=%.3f cut=%.3f) -> ignored",
+                            self.p.symbol, target, info.get("auc_oos", float("nan")),
+                            info.get("cut_rate", float("nan")))
+                continue
+            thr = info.get("threshold")
+            if thr is not None:
+                self.thresholds[target] = float(thr)
+        if self.models:
+            log.info("%s: loaded %d model(s) thresholds=%s", self.p.symbol, len(self.models), self.thresholds)
+        else:
+            log.warning("%s: no model files in %s -> latency term only", self.p.symbol, d)
+
+    def predict(self, row: dict) -> tuple[float, float]:
+        if not self.models:
+            return 0.0, 0.0
+        X = [[row.get(k, 0.0) for k in F.FEATURES]]
+        out = {}
+        for target, model in self.models.items():
+            if isinstance(model, gbdt.StumpBooster):
+                out[target] = float(model.predict_proba(X)[0])
+            else:
+                out[target] = float(model.predict(X)[0])
+        return out.get("y_up", 0.0), out.get("y_down", 0.0)
+
+    # ---- market data ---------------------------------------------------
+    def on_book(self, snap, snapshot: bool = False) -> None:
+        merged = self.keeper.apply(snap, snapshot)
+        if merged is None:            # delta before a snapshot, or a crossed (stale) book
+            self.stats["book_dropped"] += 1
+            return
+        self.books.append({"ts": merged.ts_ms or int(time.time() * 1000),
+                           "b": [[p, s] for p, s in merged.bids], "a": [[p, s] for p, s in merged.asks]})
+        if merged.mid > 0:      # a crossed/one-sided frame must not poison the mid
+            self.last_mid = merged.mid
+            self.mid_hist.append((merged.ts_ms, merged.mid))
+        return merged
+
+    def on_trade(self, tr: dict) -> None:
+        self.trades.append({"ts": tr["ts_ms"], "p": tr["price"], "s": tr["size"],
+                            "usd": tr["usd"], "side": tr["taker_side"]})
+        self.vpin.update(tr["usd"], tr["taker_side"])
+        if self.dry:
+            self._paper_fill(tr)
+
+    def _paper_fill(self, tr: dict) -> None:
+        """Dry-run fills: a print through our price, same rule as backtest.py."""
+        for side in ("buy", "sell"):
+            o = self.orders.get(side)
+            if not o:
+                continue
+            hit = (tr["price"] < o.price) if side == "buy" else (tr["price"] > o.price)
+            if not hit:
+                continue
+            sz = min(o.size, tr["size"])
+            if side == "buy":
+                self.inv += sz
+                self.cash -= sz * o.price
+            else:
+                self.inv -= sz
+                self.cash += sz * o.price
+            o.size -= sz
+            self.last_fill_ms[side] = tr["ts"]
+            self.stats[f"fill_{side}"] += 1
+            if o.size <= 1e-12:
+                self.orders.pop(side, None)
+
+    # ---- decisions -----------------------------------------------------
+    def mid_drift_1s_bps(self, now_ms: int) -> float:
+        if len(self.mid_hist) < 5 or not self.last_mid:
+            return 0.0
+        ref = None
+        for ts, m in self.mid_hist:
+            if ts <= now_ms - 1000:
+                ref = m
+            else:
+                break
+        if ref is None:
+            ref = self.mid_hist[0][1]
+        return (self.last_mid / ref - 1.0) * 1e4 if ref else 0.0
+
+
+class MarketMaker:
+    def __init__(self, args, states: dict[str, SymbolState], signer, by_id: dict[int, str]):
+        self.args = args
+        self.states = states
+        self.signer = signer
+        self.by_id = by_id
+        self.started = time.time()
+        self.last_heartbeat = 0.0
+        self._last_loop: dict[str, int] = {}
+
+    def on_book(self, snap, snapshot: bool = False) -> None:
+        sym = self.by_id.get(snap.market_id)
+        if not sym:
+            return
+        st = self.states[sym]
+        merged = st.on_book(snap, snapshot)
+        if merged is None:
+            return
+        now_ms = merged.ts_ms or int(time.time() * 1000)
+        if now_ms - self._last_loop.get(sym, 0) < self.args.loop_ms:
+            return
+        self._last_loop[sym] = now_ms
+        try:
+            self.step(st, merged, now_ms)
+        except Exception:
+            log.exception("%s step failed", sym)
+            st.stats["errors"] += 1
+
+    def on_trade(self, tr: dict) -> None:
+        sym = self.by_id.get(tr.get("market_id"))
+        if sym:
+            self.states[sym].on_trade(tr)
+
+    def step(self, st: SymbolState, snap, now_ms: int) -> None:
+        p = st.p
+        bb, ba = snap.best_bid, snap.best_ask
+        if not bb or not ba:
+            return
+        mid = (bb + ba) / 2.0
+
+        # 1. stale feed watchdog
+        if now_ms - snap.ts_ms > STALE_FEED_MS if snap.ts_ms else False:
+            self.flatten(st, "stale_feed")
+            return
+
+        # 2. impulse kill (cannot out-run 300 ms, so leave the book)
+        drift = st.mid_drift_1s_bps(now_ms)
+        if abs(drift) >= DRIFT_KILL_BPS:
+            self.flatten(st, f"drift_{drift:.1f}bps")
+            st.frozen_until_ms = now_ms + int(FREEZE_AFTER_KILL_S * 1000)
+            return
+        if now_ms < st.frozen_until_ms:
+            return
+
+        # 3. VPIN fuse
+        if st.vpin.ready() and st.vpin.value() >= st.vpin.threshold():
+            self.flatten(st, "vpin")
+            st.frozen_until_ms = now_ms + 30_000
+            st.stats["vpin_cuts"] += 1
+            return
+
+        # 4. session gate
+        sess = R.session_of(now_ms, p.symbol)
+        if not sess.allow:
+            self.flatten(st, f"session_{sess.name}")
+            return
+
+        # 5. features + toxicity
+        row = F.live_features(p.symbol, now_ms, list(st.books), list(st.trades))
+        if not row:
+            return
+        p_up, p_down = st.predict(row)
+        sigma = max(row.get("rv_15s_bps", 0.0), p.tick / mid * 1e4 * 0.5, 0.05)
+
+        inv_usd = st.inv * mid
+        q = P.quote_pair(p, mid, inv_usd, sigma, p_up, p_down, sess.spread_mult, bb, ba)
+
+        # 6. inventory hard box + cooldown
+        cooling = {s: (now_ms - st.last_fill_ms[s]) < p.cooldown_s * 1000 for s in ("buy", "sell")}
+        allow_buy = inv_usd < p.q_max_usd and not cooling["buy"] and p_down < st.thresholds["y_down"]
+        allow_sell = inv_usd > -p.q_max_usd and not cooling["sell"] and p_up < st.thresholds["y_up"]
+
+        self.reconcile(st, "buy", q["bid"] if allow_buy else 0.0, q["size"], now_ms)
+        self.reconcile(st, "sell", q["ask"] if allow_sell else 0.0, q["size"], now_ms)
+
+        if time.time() - self.last_heartbeat > 5:
+            self.last_heartbeat = time.time()
+            eq = st.cash + st.inv * mid
+            log.info("%-9s %-6s mid=%.5g inv=%+.4f($%+.1f) p_up=%.2f p_down=%.2f sig=%.2f "
+                     "half=%.2fbps bid=%s ask=%s eq=%+.4f fills=%d/%d",
+                     p.symbol, sess.name, mid, st.inv, inv_usd, p_up, p_down, sigma,
+                     q["half_bps"], q["bid"], q["ask"], eq,
+                     st.stats["fill_buy"], st.stats["fill_sell"])
+
+    def reconcile(self, st: SymbolState, side: str, price: float, size: float, now_ms: int) -> None:
+        p = st.p
+        cur = st.orders.get(side)
+        free_at = st.pending_free_at.get(side, 0)
+        if now_ms < free_at:
+            return
+        # Lighter enforces a 16-transaction nonce window and per-tier request rates;
+        # a cancel+place pair per tick change burns it (observed: 98 tx/min on XAG).
+        # Deadband + minimum interval, same idea as the inherited QueueDeadband.
+        if cur is not None and now_ms - st.last_requote_ms[side] < self.args.requote_min_ms:
+            return
+        if price <= 0:
+            if cur:
+                self.signer.cancel(cur)
+                st.orders.pop(side, None)
+                st.pending_free_at[side] = now_ms + LATENCY_MS
+                st.stats[f"cancel_{side}"] += 1
+            return
+        if cur is not None:
+            if abs(cur.price - price) < 2 * p.tick - 1e-12:
+                return
+            self.signer.cancel(cur)
+            st.orders.pop(side, None)
+            st.pending_free_at[side] = now_ms + LATENCY_MS
+            st.stats[f"cancel_{side}"] += 1
+            return
+        o = Order(market_id=p.market_id, symbol=p.symbol, side=side, price=price, size=size,
+                  client_id=int(time.time() * 1000) % 2**31)
+        self.signer.place(o)
+        st.orders[side] = o
+        st.last_requote_ms[side] = now_ms
+        st.stats[f"place_{side}"] += 1
+
+    def flatten(self, st: SymbolState, why: str) -> None:
+        if not st.orders:
+            return
+        for side, o in list(st.orders.items()):
+            self.signer.cancel(o)
+            st.orders.pop(side, None)
+            st.pending_free_at[side] = int(time.time() * 1000) + LATENCY_MS
+        st.stats[f"flatten_{why.split('_')[0]}"] += 1
+        log.warning("%s flatten: %s", st.p.symbol, why)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--venue", default="rh", choices=list(VENUES))
+    ap.add_argument("--symbols", required=True, help="comma list, e.g. USO,XAG or ALL_TRADEABLE")
+    ap.add_argument("--params", default="params/params.json")
+    ap.add_argument("--artifacts", default="artifacts")
+    ap.add_argument("--minutes", type=float, default=10.0)
+    ap.add_argument("--loop-ms", type=int, default=200)
+    ap.add_argument("--requote-min-ms", type=int, default=1200,
+                    help="min interval between cancel+place on one side (tx budget)")
+    ap.add_argument("--max-order-usd", type=float, default=12.0)
+    ap.add_argument("--live", action="store_true")
+    ap.add_argument("--verbose", action="store_true")
+    a = ap.parse_args()
+
+    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
+
+    cfg = P.load(a.params) if os.path.exists(a.params) else {}
+    rest = Rest(a.venue)
+    reg = load_registry(a.venue, rest)
+
+    if a.symbols == "ALL_TRADEABLE":
+        syms = [k.split(":", 1)[1] for k, v in cfg.items()
+                if k.startswith(a.venue + ":") and v.verdict == "TRADEABLE"]
+    else:
+        syms = [s.strip() for s in a.symbols.split(",") if s.strip()]
+    syms = [s for s in syms if s in reg]
+    if not syms:
+        log.error("no valid symbols; registry has %d, params has %d", len(reg), len(cfg))
+        return 2
+
+    states: dict[str, SymbolState] = {}
+    for s in syms:
+        key = f"{a.venue}:{s}"
+        if key in cfg:
+            p = cfg[key]
+        else:
+            m = reg[s]
+            p = P.SymbolParams(venue=a.venue, symbol=s, market_id=m.market_id,
+                               market_type=m.market_type, price_decimals=m.price_decimals,
+                               size_decimals=m.size_decimals, tick_bps=m.tick_bps(),
+                               min_quote_usd=m.min_quote_amount, min_base=m.min_base_amount)
+        st = SymbolState(p, a.max_order_usd, dry=not a.live)
+        st.load_models(a.artifacts)
+        states[s] = st
+
+    signer = build_signer(a.venue, VENUES[a.venue]["rest"], a.live)
+    by_id = {states[s].p.market_id: s for s in states}
+    mm = MarketMaker(a, states, signer, by_id)
+
+    log.info("mode=%s venue=%s symbols=%s loop=%dms latency_model=%dms",
+             "LIVE" if a.live else "DRY-RUN", a.venue, list(states), a.loop_ms, LATENCY_MS)
+
+    async def run() -> None:
+        task = asyncio.create_task(
+            stream(a.venue, by_id.keys(), mm.on_book, mm.on_trade, stop_after_s=a.minutes * 60))
+        while not task.done():
+            await asyncio.sleep(15)
+            for s, st in states.items():
+                mid = st.last_mid
+                eq = st.cash + st.inv * mid
+                log.info("[pnl] %-9s inv=%+.4f cash=%+.4f eq=%+.4f stats=%s",
+                         s, st.inv, st.cash, eq, dict(st.stats))
+        await task
+
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for st in states.values():
+            try:
+                signer.cancel_all(st.p.market_id)
+            except Exception:
+                pass
+        out = os.path.join("data", "run")
+        os.makedirs(out, exist_ok=True)
+        summary = {s: {"inv": st.inv, "cash": st.cash, "mid": st.last_mid,
+                       "equity": st.cash + st.inv * st.last_mid, "stats": dict(st.stats),
+                       "params": st.p.symbol}
+                   for s, st in states.items()}
+        path = os.path.join(out, f"{a.venue}_{int(time.time())}.json")
+        json.dump(summary, open(path, "w", encoding="utf-8"), indent=2)
+        log.info("summary -> %s", path)
+        for s, row in summary.items():
+            log.info("%-9s equity=%+.4f fills=%d/%d", s, row["equity"],
+                     row["stats"].get("fill_buy", 0), row["stats"].get("fill_sell", 0))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

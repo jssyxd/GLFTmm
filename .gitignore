@@ -5,3 +5,6 @@ __pycache__/
 .herd-dispatch/
 *.log
 .env
+data/
+params/
+artifacts/

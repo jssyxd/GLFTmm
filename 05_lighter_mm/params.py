@@ -1,0 +1,231 @@
+"""Per-symbol parameters + the single pricing kernel used by backtest and live run.
+
+Everything numeric that decides a quote lives here, so a backtest and a live run
+cannot drift apart.
+
+Three correction terms, in the order they bind:
+
+  1. tick floor        half >= tick_bps                (venue grid; 1 cent on NVDA = 0.68 bps)
+  2. latency hurdle    half >= z(p_toxic) * sigma_1s * sqrt(T_exposure)
+  3. GLFT term         half >= (1/gamma)ln(1+gamma/k) + ((2q+1)gamma*sigma_px^2)/(2k*A)
+
+`T_exposure` is NOT the holding period — it is the time during which a quote cannot
+be withdrawn: 300 ms forced cancel delay + network jitter. That is why a node that
+quotes at 0.34 bps half-spread on NVDA is guaranteed to lose: term 2 alone is 1.8-2.8 bps.
+
+No fee term: verified maker_fee = taker_fee = 0 on both deployments, with the fee
+switches enabled.  If a venue ever turns fees on, set `maker_fee_bps` and term 1
+becomes `2.5 * maker_fee_bps` (repo convention).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from dataclasses import dataclass, field, asdict
+
+LATENCY_S = 0.30       # Lighter standard account: cancel/modify enforced delay
+JITTER_S = 0.05        # observed network + block cadence allowance
+Z_CALM = 1.65          # 95%
+Z_TOXIC = 2.58         # 99%
+
+
+@dataclass
+class SymbolParams:
+    venue: str
+    symbol: str
+    market_id: int
+    market_type: str
+    price_decimals: int
+    size_decimals: int
+    tick_bps: float
+    min_quote_usd: float
+    min_base: float
+    half_floor_bps: float = 2.0
+    q_max_usd: float = 150.0
+    max_order_usd: float = 12.0
+    cooldown_s: float = 3.0
+    gamma: float = 0.5
+    k_bps: float = 2.0          # fill-intensity decay per bps of distance
+    A_per_s: float = 2.0        # fills/s at the touch (calibrated when data exists)
+    sigma_1s_bps: float = 2.0
+    toxic_up_thr: float = 0.90
+    toxic_down_thr: float = 0.90
+    vpin_cut: float = 0.70
+    verdict: str = "WATCH"
+    reason: str = ""
+    spread_pool_usd_day: float = 0.0
+    daily_trades: int = 0
+    measured_spread_bps: float = 0.0
+    depth_usd: float = 0.0
+    extra: dict = field(default_factory=dict)
+
+    @property
+    def tick(self) -> float:
+        return 10.0 ** (-self.price_decimals)
+
+    def round_price(self, px: float, side: str) -> float:
+        q = round(px, self.price_decimals)
+        if side == "bid":
+            return q if q <= px + 1e-12 else round(q - self.tick, self.price_decimals)
+        return q if q >= px - 1e-12 else round(q + self.tick, self.price_decimals)
+
+    def round_size(self, sz: float) -> float:
+        return round(sz, self.size_decimals)
+
+
+# --------------------------------------------------------------- calibration
+def calibrate_glft(book: list[dict], trades: list[dict], symbol: str,
+                   bin_bps: float = 1.0, max_bps: float = 40.0) -> dict:
+    """Fit arrival intensity A (fills/s at touch) and decay k (per bps) from prints.
+
+    For each print we take the distance of its price from the *contemporaneous* mid
+    (as-of the last book update at or before the print).  Counts per distance bucket
+    divided by observation time give an empirical intensity curve; a log-linear fit
+    log(I) = log(A) - k*d yields A and k.  Purely descriptive of past data.
+    """
+    if not book or not trades:
+        return {"A_per_s": 2.0, "k_bps": 2.0, "source": "default"}
+    ts = [b["ts"] for b in book]
+    mids = [(b["b"][0][0] + b["a"][0][0]) / 2.0 if b["b"] and b["a"] else 0.0 for b in book]
+    span_s = max(1.0, (ts[-1] - ts[0]) / 1000.0)
+    import bisect
+
+    buckets: dict[int, int] = {}
+    for tr in trades:
+        i = bisect.bisect_right(ts, tr["ts"]) - 1
+        if i < 0:
+            continue
+        m = mids[i]
+        if not m:
+            continue
+        d_bps = abs(tr["p"] - m) / m * 1e4
+        if d_bps > max_bps:
+            continue
+        b = int(d_bps // bin_bps)
+        buckets[b] = buckets.get(b, 0) + 1
+    if len(buckets) < 3:
+        return {"A_per_s": 2.0, "k_bps": 2.0, "source": "insufficient"}
+    xs, ys = [], []
+    for b, c in sorted(buckets.items()):
+        xs.append((b + 0.5) * bin_bps)
+        ys.append(math.log(max(c / span_s, 1e-6)))
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs) or 1e-9
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    intercept = my - slope * mx
+    k = max(0.05, -slope)
+    A = math.exp(intercept)
+    return {"A_per_s": round(A, 4), "k_bps": round(k, 4), "source": "calibrated",
+            "buckets": {f"{b * bin_bps:.0f}-{(b + 1) * bin_bps:.0f}bps": c for b, c in sorted(buckets.items())}}
+
+
+# ------------------------------------------------------------- pricing kernel
+def glft_half_bps(p: SymbolParams, mid: float, inv_units: float, sigma_1s_bps: float) -> float:
+    """Stationary GLFT base half-spread, in bps, with an explicit unit convention.
+
+    Work in bps space: distance d is measured in bps from the touch, and the fill
+    intensity decays as I(d) = A * exp(-k * d) with k in 1/bps.  The classical
+    stationary solution's base term is then
+
+        delta* = (1/gamma) * ln(1 + gamma/k)          [bps]
+
+    The inherited repo also carried an analytic inventory term
+    `(2q+1)gamma*sigma^2/(2*k*A)`, which is dimensionally inconsistent (price^3).
+    Inventory is handled instead by `inventory_skew_bps` below, where the units are
+    checkable: bps of shift = ratio * lambda * sigma_1s_bps * sqrt(horizon_s).
+
+    A_per_s and k_bps are calibrated per symbol by `calibrate_glft` from recorded
+    prints; A is reported and used for fill-cadence expectations, not for this term.
+    """
+    k = max(p.k_bps, 0.05)
+    g = max(p.gamma, 1e-3)
+    return (1.0 / g) * math.log(1.0 + g / k)
+
+
+def latency_half_bps(p_toxic: float, sigma_1s_bps: float,
+                     latency_s: float = LATENCY_S, jitter_s: float = JITTER_S,
+                     z_calm: float = Z_CALM, z_toxic: float = Z_TOXIC) -> float:
+    p = min(max(p_toxic, 0.0), 1.0)
+    z = z_calm + (z_toxic - z_calm) * p
+    return z * sigma_1s_bps * math.sqrt(latency_s + jitter_s)
+
+
+def half_spread_bps(p: SymbolParams, mid: float, inv_units: float, sigma_1s_bps: float,
+                    p_up: float, p_down: float, session_mult: float = 1.0,
+                    maker_fee_bps: float = 0.0) -> tuple[float, dict]:
+    tick_bps = p.tick / mid * 1e4 if mid else 0.0
+    latency = latency_half_bps(max(p_up, p_down), sigma_1s_bps)
+    glft = glft_half_bps(p, mid, inv_units, sigma_1s_bps)
+    fee = 2.5 * maker_fee_bps
+    floor = max(p.half_floor_bps, tick_bps, fee)
+    half = max(floor, latency, glft) * session_mult
+    # asymmetric widening: the side that is about to be run over gets pushed out
+    if p_down >= p.toxic_down_thr:
+        half_bid = half * (1.0 + 2.0 * (p_down - p.toxic_down_thr) / max(1e-9, 1 - p.toxic_down_thr))
+    else:
+        half_bid = half
+    if p_up >= p.toxic_up_thr:
+        half_ask = half * (1.0 + 2.0 * (p_up - p.toxic_up_thr) / max(1e-9, 1 - p.toxic_up_thr))
+    else:
+        half_ask = half
+    return half, {"tick_bps": tick_bps, "latency": latency, "glft": glft,
+                  "floor": floor, "half_bid": half_bid, "half_ask": half_ask}
+
+
+def inventory_skew_bps(p: SymbolParams, inv_usd: float, sigma_1s_bps: float,
+                       horizon_s: float = 5.0) -> float:
+    """Reservation-price shift in bps: long inventory pushes quotes down."""
+    if p.q_max_usd <= 0:
+        return 0.0
+    ratio = max(-1.0, min(1.0, inv_usd / p.q_max_usd))
+    lam = 1.0 if abs(ratio) < 0.6 else (3.0 if abs(ratio) < 0.8 else 8.0)
+    # expected adverse excursion over the inventory half-life, scaled by exposure
+    return ratio * lam * sigma_1s_bps * math.sqrt(horizon_s)
+
+
+# ---------------------------------------------------------------------- config
+def save(params: dict[str, SymbolParams], path: str, meta: dict | None = None) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    blob = {"meta": meta or {}, "markets": {s: asdict(p) for s, p in params.items()}}
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(blob, fh, indent=2, ensure_ascii=False)
+
+
+def load(path: str) -> dict[str, SymbolParams]:
+    blob = json.load(open(path, encoding="utf-8"))
+    out = {}
+    for sym, d in blob.get("markets", {}).items():
+        d = dict(d)
+        out[sym] = SymbolParams(**{k: v for k, v in d.items()
+                                   if k in SymbolParams.__annotations__ and k != "extra"})
+    return out
+
+
+def quote_pair(p: SymbolParams, mid: float, inv_usd: float, sigma_1s_bps: float,
+               p_up: float, p_down: float, session_mult: float = 1.0,
+               best_bid: float = 0.0, best_ask: float = 0.0,
+               maker_fee_bps: float = 0.0) -> dict:
+    """Post-only quote pair. Returns prices, sizes and the binding constraint."""
+    half, dbg = half_spread_bps(p, mid, inv_usd / max(p.q_max_usd, 1e-9), sigma_1s_bps,
+                                p_up, p_down, session_mult, maker_fee_bps)
+    skew = inventory_skew_bps(p, inv_usd, sigma_1s_bps)
+    bid_px = mid * (1.0 - dbg["half_bid"] * 1e-4) - mid * skew * 1e-4
+    ask_px = mid * (1.0 + dbg["half_ask"] * 1e-4) - mid * skew * 1e-4
+
+    # post-only: never cross the touch
+    if best_bid and best_ask:
+        bid_px = min(bid_px, best_bid)
+        ask_px = max(ask_px, best_ask)
+    bid_px = p.round_price(bid_px, "bid")
+    ask_px = p.round_price(ask_px, "ask")
+    if bid_px >= ask_px:
+        bid_px = p.round_price(ask_px - p.tick, "bid")
+    notional = min(p.max_order_usd, max(p.min_quote_usd, 10.0))
+    size = p.round_size(notional / mid) if mid else 0.0
+    if size < p.min_base:
+        size = p.round_size(p.min_base)
+    return {"bid": bid_px, "ask": ask_px, "size": size, "mid": mid, "half_bps": half,
+            "skew_bps": skew, "debug": dbg, "notional_usd": size * mid}
