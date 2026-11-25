@@ -13,7 +13,7 @@
                                             │
                                             ├──► backtest.py (300 ms 撤单延迟 + 逐笔 markout 归因)
                                             │
- live books ──► run_mm.py ◄── params/params.json ◄── screen.py (全市场 592 个盘口)
+ live books ──► run_mm.py ◄── params/params.json ◄── screen.py (347 个可取到 market_id 的盘口)
                     │
                     └──► signer.py: DryRunSigner | LighterSdkSigner
 ```
@@ -120,7 +120,7 @@ uv run --with websockets python 05_lighter_mm/recorder.py \
 # 1b) 数据体检：帧数 / 快照数 / 交叉盘口 / 判废丢弃 / 有效跨度（每次录制后先跑这个）
 python 05_lighter_mm/book_replay.py --root data/raw --venue rh
 
-# 2) 全市场筛选 -> params/params.json + params/params.md（约 1 req/s，592 个市场 ≈ 10 min）
+# 2) 全市场筛选 -> params/params.json + params/params.md（约 1 req/s，347 个市场 ≈ 14 min）
 uv run --with numpy python 05_lighter_mm/screen.py --venues rh,mainnet
 
 # 3) 特征 + 标签（方向拆分，会话 regime 一并入列）
@@ -146,7 +146,7 @@ uv run --with websockets --with numpy python 05_lighter_mm/run_mm.py \
 
 | 用途 | 数据 | 时长 | 怎么拿 |
 |---|---|---|---|
-| 微结构筛选 | 一次盘口快照 + 24h 统计 | 1 次 | `screen.py`（已完成，592 个市场） |
+| 微结构筛选 | 时间中位数（有录制）+ 单次快照兜底 + 24h 统计 | 14 min | `screen.py`（已完成，347 个市场；主网另有 ~140 个 symbol 无 market_id 取不到盘口） |
 | 300 ms 延迟回测 | 全深度 book + prints | ≥ 3 天/标的 | `recorder.py`（WS，本包） |
 | 每标的毒性模型 | 同上 | ≥ 14 天/标的（含 RTH/休市/周末/假日各 ≥ 3 天） | 同上，常驻录制 |
 | GLFT 的 A/k 标定 | 同上 | ≥ 1 天 | `params.calibrate_glft()` |
