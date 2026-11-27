@@ -142,16 +142,30 @@ def main() -> int:
             writers[sym].trade(tr)
 
     started = time.time()
+    last_msg = {"ts": time.time()}
+
+    def wrap_book(snap, snapshot=False):
+        last_msg["ts"] = time.time()
+        on_book(snap, snapshot)
+
+    def wrap_trade(tr):
+        last_msg["ts"] = time.time()
+        on_trade(tr)
 
     async def run():
         task = asyncio.create_task(
-            stream(args.venue, ids.values(), on_book, on_trade, stop_after_s=args.minutes * 60)
+            stream(args.venue, ids.values(), wrap_book, wrap_trade, stop_after_s=args.minutes * 60)
         )
         while not task.done():
             await asyncio.sleep(20)
             el = (time.time() - started) / 60
+            idle = time.time() - last_msg["ts"]
             tot = sum(sum(w.counts.values()) for w in writers.values())
-            print(f"[recorder] {el:5.1f}m rows={tot} " + " ".join(f"{s}:{w.counts['book']}/{w.counts['trade']}" for s, w in writers.items()))
+            print(f"[recorder] {el:5.1f}m rows={tot} idle={idle:.1f}s " +
+                  " ".join(f"{s}:{w.counts['book']}/{w.counts['trade']}" for s, w in writers.items()))
+            if idle > 60:
+                print(f"[recorder] WARN no messages for {idle:.0f}s at {time.strftime('%FT%TZ', time.gmtime())} "
+                      f"(ws silent: venue pause or connection stalled)")
         await task
 
     try:

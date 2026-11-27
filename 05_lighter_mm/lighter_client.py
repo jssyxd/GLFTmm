@@ -328,17 +328,24 @@ async def stream(venue: str, market_ids: Iterable[int], on_book, on_trade, stop_
     while True:
         if deadline and time.time() > deadline:
             return
+        got_data = False
         try:
             async with websockets.connect(VENUES[venue]["ws"], open_timeout=15, ping_interval=20) as ws:
-                backoff = 1.0
                 for mid in ids:
                     await ws.send(json.dumps({"type": "subscribe", "channel": f"order_book/{mid}"}))
                     await ws.send(json.dumps({"type": "subscribe", "channel": f"trade/{mid}"}))
                 while True:
                     if deadline and time.time() > deadline:
                         return
+                    # 30 s without a frame is not normal for these markets: treat it as a
+                    # dead connection and back off. Resetting the backoff on connect (the
+                    # old behaviour) reconnected every ~31 s during a venue-side pause and
+                    # produced 28-minute holes with ~50 reconnect cycles inside them.
                     raw = await asyncio.wait_for(ws.recv(), timeout=30)
                     msg = json.loads(raw)
+                    if not got_data:
+                        got_data = True
+                        backoff = 1.0
                     t = msg.get("type")
                     if t == "subscribed/order_book":
                         on_book(parse_book(msg), snapshot=True)
@@ -355,7 +362,7 @@ async def stream(venue: str, market_ids: Iterable[int], on_book, on_trade, stop_
             if deadline and time.time() > deadline:
                 return
             await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 15.0)
+            backoff = min(backoff * 2, 60.0)
 
 
 class BookKeeper:

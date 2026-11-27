@@ -46,6 +46,50 @@ echo "[post] venues: $VENUES  sessions: $SESSIONS  $(date -u +%FT%TZ)"
 step "1/5 data health"
 for v in $VENUES; do run python3 05_lighter_mm/book_replay.py --root data/raw --venue "$v"; done
 
+step "1b/5 coverage and holes per market (recorder restarts / host suspend show up here)"
+run python3 - <<'PYEOF'
+import glob, json, os
+GAP_MS = 300_000
+out = {}
+for venue in os.listdir("data/raw"):
+    base = f"data/raw/{venue}"
+    if not os.path.isdir(base):
+        continue
+    for sym in sorted(os.listdir(base)):
+        files = sorted(glob.glob(f"{base}/{sym}/books-*.jsonl"))
+        if not files:
+            continue
+        ts = []
+        for f in files:
+            with open(f) as fh:
+                for line in fh:
+                    try:                       # ts is the first field: cheap parse
+                        ts.append(int(line[6:line.index(",", 6)]))
+                    except ValueError:
+                        continue
+        if not ts:
+            continue
+        ts.sort()
+        cov = 0; gaps = []; seg = ts[0]
+        for a, b in zip(ts, ts[1:]):
+            if b - a > GAP_MS:
+                cov += a - seg
+                gaps.append({"from": a, "to": b, "minutes": round((b - a) / 60000.0, 1)})
+                seg = b
+        cov += ts[-1] - seg
+        key = f"{venue}:{sym.replace('_', '/')}" if venue == "rh" else f"{venue}:{sym}"
+        out[key] = {"rows": len(ts), "coverage_h": round(cov / 3.6e6, 2),
+                    "wall_h": round((ts[-1] - ts[0]) / 3.6e6, 2),
+                    "gaps_over_5min": len(gaps), "gaps": gaps[:10]}
+json.dump(out, open("data/coverage.json", "w"), indent=1)
+holes = {k: v["gaps_over_5min"] for k, v in out.items() if v["gaps_over_5min"]}
+print(f"[coverage] {len(out)} markets; median coverage "
+      f"{sorted(v['coverage_h'] for v in out.values())[len(out)//2]:.2f}h; "
+      f"markets with holes: {len(holes)}")
+for k, v in sorted(out.items(), key=lambda kv: kv[1]["coverage_h"])[:8]:
+    print(f"  {k:24s} coverage={v['coverage_h']:6.2f}h rows={v['rows']:8d} gaps={v['gaps_over_5min']}")
+PYEOF
+
 if [[ $SCREEN -eq 1 ]]; then
   step "2/5 re-grade params from recordings (347 REST calls, ~14 min)"
   run uv run --quiet --with numpy python 05_lighter_mm/screen.py --venues rh,mainnet --recordings data/raw
