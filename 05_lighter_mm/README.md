@@ -11,7 +11,7 @@
                                             │                        │
                                             │                        └──► trainer.py ──► artifacts/<venue>/<sym>/{y_up,y_down}.txt + metrics.json
                                             │
-                                            ├──► backtest.py (300 ms 撤单延迟 + 逐笔 markout 归因)
+                                            ├──► backtest.py (撤单延迟 + 逐笔 markout 归因)
                                             │
  live books ──► run_mm.py ◄── params/params.json ◄── screen.py (347 个可取到 market_id 的盘口)
                     │
@@ -25,7 +25,7 @@
 | RH 链市场数 | **102**（29 现货 + 73 永续） | `GET https://api.rh.lighter.xyz/api/v1/markets` |
 | 主网市场数 | **490** | `GET https://mainnet.zklighter.elliot.ai/api/v1/exchangeStats` |
 | 标准账户费率 | maker 0 / taker 0，且 `is_*_fee_enabled=true` | `orderBookDetails` 字段 |
-| 撤单延迟 | 300 ms（标准账户） | 官方文档；本仓库的 `LATENCY_S` 建模，未经实测 |
+| 延迟（Standard） | maker 下单 200 ms / 撤改 **200 ms** / taker 300 ms；mainnet 撤改 300 ms | apidocs.lighter.xyz/docs/account-types（2026-11-27）；本仓库 `params.LATENCY_MS_BY_PROFILE` 建模，未经实测 |
 | 历史 L2 / 逐笔 | **不可得**：`/api/v1/trades`、`/candles`、`/fundings`、`/export` 在本机一律 `400 invalid param`；官方 Nautilus 文档亦称 order book history *Not supported by Lighter* | 实测 + 官方文档 |
 | 可用 REST | `markets`(仅 RH)、`orderBooks`、`orderBookDetails`、`orderBookOrders`、`recentTrades?limit<=100`、`exchangeStats`、`accountsByL1Address`、`apikeys` | 实测 |
 | 可用 WS | `order_book/{market_id}`、`trade/{market_id}`；`trades/`、`market_stats/` 频道不存在 | 实测 |
@@ -77,7 +77,7 @@ for book in iter_books(book_replay.book_files("data/raw", "rh", "INTC")):
   `query_account` 回放缓存状态
 
 **所以生产执行应当用官方适配器，而不是本包的 `signer.py`。** 本包的定位是：
-筛选（全市场点差/深度/成交收入池）、录制、按标的训练毒性模型、300 ms 延迟回测——
+筛选（全市场点差/深度/成交收入池）、录制、按标的训练毒性模型、延迟回测——
 这些官方适配器不做，而它们恰好决定"该不该在某个标的上报价"。两者组合方式：
 
 ```python
@@ -94,10 +94,10 @@ from nautilus_trader.adapters.lighter import LighterDataClientConfig, LighterExe
 一个报价半价差取三个约束的最大值：
 
 $$\delta_{\text{half}} \ge \max\Big(\underbrace{\max(\text{half\_floor},\ \text{tick\_bps})}_{\text{网格}},\
-\underbrace{z(p_{\text{toxic}})\,\sigma_{1s}\sqrt{0.30+0.05}}_{\text{300 ms 暴露}},\
+\underbrace{z(p_{\text{toxic}})\,\sigma_{1s}\sqrt{0.25+0.05}}_{\text{撤单延迟 200 ms 暴露}},\
 \underbrace{\tfrac1\gamma\ln(1+\gamma/k)}_{\text{GLFT 稳态}}\Big)\times m_{\text{session}}$$
 
-- `z` 从 1.65（无毒性）线性插到 2.58（毒性=1）——这是把 300 ms 变成**价格**，而不是靠撤单。
+- `z` 从 1.65（无毒性）线性插到 2.58（毒性=1）——这是把撤单延迟变成**价格**，而不是靠撤单。
 - `tick_bps` 不可省：NVDA 1 美分 = 0.68 bps，任何低于它的"硬地板"都是假的。
 - 库存不进半价差，而是平移保留价格：`skew_bps = (q/q_max)·λ·σ_1s·√horizon`，λ=1/3/8 三段。
 - `k_bps`、`A_per_s` 由 `params.calibrate_glft()` 从录制成交流水拟合（log 强度对距离回归）；
@@ -120,6 +120,11 @@ uv run --with websockets python 05_lighter_mm/recorder.py \
 # 1b) 数据体检：帧数 / 快照数 / 交叉盘口 / 判废丢弃 / 有效跨度（每次录制后先跑这个）
 python 05_lighter_mm/book_replay.py --root data/raw --venue rh
 
+# 1c) 分时段点差/深度（RTH / PRE / POST / OVERNIGHT / WEEKEND / HOLIDAY）：
+#     延迟门槛是固定的，值不值得报价是时段问题，不是标的问题
+python 05_lighter_mm/regime_report.py --root data/raw --venue rh \
+    --json data/regime_report.json
+
 # 2) 全市场筛选 -> params/params.json + params/params.md（约 1 req/s，347 个市场 ≈ 14 min）
 uv run --with numpy python 05_lighter_mm/screen.py --venues rh,mainnet
 
@@ -131,13 +136,28 @@ uv run --with pandas --with numpy --with pyarrow python 05_lighter_mm/features.p
 uv run --with pandas --with numpy --with lightgbm python 05_lighter_mm/trainer.py \
     --venue rh --symbols USO,XAG,INTC
 
-# 5) 300 ms 延迟回测（半价差扫描 + 逐笔 markout 归因）
+# 5) 延迟回测（半价差扫描 + 逐笔 markout 归因）
 uv run --with numpy python 05_lighter_mm/backtest.py \
     --venue rh --symbol USO --sweep 1,2,4,8 --fill-rule through
 
 # 6) 干跑（默认；不下单、不签名）
 uv run --with websockets --with numpy python 05_lighter_mm/run_mm.py \
     --venue rh --symbols USO,XAG --minutes 60
+
+# 7) 延迟：无凭证只能测到网络地板；下单法测撤单要 key（见 §7）
+uv run --with websockets python 05_lighter_mm/latency_probe.py --mode net --rounds 6
+
+# 8) 滚动训练（按录制段切 fold，purge = 标签视界）→ params/ml_params.json
+uv run --with pandas --with numpy python 05_lighter_mm/walkforward.py \
+    --venue rh --symbols all --train-min 20 --test-min 5
+
+# 9) NautilusTrader 回测：post_only / maker / taker × rth / off
+uv run --with nautilus_trader --with pandas --with pyarrow python 05_lighter_mm/nt_backtest.py \
+    --symbols INTC,USO --modes post_only,maker,taker --sessions rth,off
+python 05_lighter_mm/nt_backtest.py --self-test          # 下单/撤单/成交语义自检
+
+# 10) 两个回测引擎互相校验（只能更严，不能矛盾）
+python 05_lighter_mm/cross_check.py
 ```
 
 ## 5. 数据需求（"需要什么额外数据、怎么拿"）
@@ -147,7 +167,7 @@ uv run --with websockets --with numpy python 05_lighter_mm/run_mm.py \
 | 用途 | 数据 | 时长 | 怎么拿 |
 |---|---|---|---|
 | 微结构筛选 | 时间中位数（有录制）+ 单次快照兜底 + 24h 统计 | 14 min | `screen.py`（已完成，347 个市场；主网另有 ~140 个 symbol 无 market_id 取不到盘口） |
-| 300 ms 延迟回测 | 全深度 book + prints | ≥ 3 天/标的 | `recorder.py`（WS，本包） |
+| 延迟回测 | 全深度 book + prints | ≥ 3 天/标的 | `recorder.py`（WS，本包） |
 | 每标的毒性模型 | 同上 | ≥ 14 天/标的（含 RTH/休市/周末/假日各 ≥ 3 天） | 同上，常驻录制 |
 | GLFT 的 A/k 标定 | 同上 | ≥ 1 天 | `params.calibrate_glft()` |
 
@@ -156,7 +176,7 @@ uv run --with websockets --with numpy python 05_lighter_mm/run_mm.py \
 1. **正股/指数参考价**：Nasdaq/Yahoo chart API、Stooq CSV，用于计算"链上价 − 参考价"的基差
    与 RTH 期间的领先滞后；本包目前只用 Lighter 自身盘口，故 RTH 期间的门控偏保守。
 2. **主流行情源**（Binance/Coinbase WS）：对 crypto perp 做同样的"外部冲量触发预撤单"，
-   这是唯一能在 300 ms 内真正防住知情单的办法。
+   这是唯一能在撤单延迟内真正防住知情单的办法。
 3. **Robinhood Chain 链上事件**：成交在链上结算，可从 RPC 回溯 `Trade` 事件重建历史逐笔
    （工程量大，但它绕开了"无历史 API"的限制）。
 4. **账户成交导出**：`https://apidocs.lighter.xyz/docs/historical-data`（省略 start/end 可导出
@@ -166,7 +186,7 @@ uv run --with websockets --with numpy python 05_lighter_mm/run_mm.py \
 
 `02_…/backtest/sndk_real_fills_20261102.csv`：247 笔、159 分钟、净 **−0.6217 USDC**、
 38.6% 胜率、均盈 +0.0087 / 均亏 −0.0131（Hyperliquid，1.5 bps maker 费）。
-这些数字**不能**平移到 Lighter：费率不同（0 vs 1.5 bps）、延迟不同（300 ms 强制 vs 无）、
+这些数字**不能**平移到 Lighter：费率不同（0 vs 1.5 bps）、延迟不同（撤单 200 ms 起 vs 无）、
 盘口深度不同、标的不同。唯一可迁移的是"库存箱体 + 单边切断"这套风控结构。
 
 ## 7. 已验证 / 未验证
@@ -176,13 +196,14 @@ uv run --with websockets --with numpy python 05_lighter_mm/run_mm.py \
 `book_replay.py`（离线帧合并 + 数据体检；8 个单测在 `tests/test_lighter_book_replay.py`）、
 `regime.py` 日历、`recorder.py`（真实录制，完整快照 + 未截断增量）、
 `features.py`（因果特征+方向标签）、`trainer.py`（LightGBM，metrics/artifacts 落盘，样本不足时拒绝）、
-`backtest.py`（300 ms 撤单延迟 + `through` 成交规则 + markout 归因）、
+`backtest.py`（按账户档次的撤单延迟 + `through` 成交规则 + markout 归因）、
 `run_mm.py`（干跑循环：报价/撤单/VPIN/会话门控/库存箱体，已经由 `BookKeeper` 取盘口）、
-`screen.py`（全市场，录制优先于单点快照）。
+`screen.py`（全市场，录制优先于单点快照）、
+`regime_report.py`（分时段点差/深度/σ，`tests/test_lighter_stats.py` 覆盖分位与 σ 的空洞处理）、
 
 未验证：
 - `signer.py --live`（无 API key；SDK 方法签名按文档编写，会显式报错而非静默失败）；
-- 300 ms 的实际观测值（仅按文档建模）；
+- 撤单延迟的实际观测值（文档：RH Standard 200 ms / mainnet 300 ms，仅按文档建模）；
 - 实盘成交上报：`run_mm.py` 干跑用 prints 模拟成交，实盘需订阅 `account_all_trades` 并回填库存
   （官方 Nautilus 适配器已实现，故推荐生产用官方适配器）；
 - 每标的模型的实际判别力：录制 1 小时只够冒烟（`--allow-small`），不可用于决策。
@@ -190,6 +211,10 @@ uv run --with websockets --with numpy python 05_lighter_mm/run_mm.py \
 ## 8. 已知缺口（按优先级）
 
 1. `run_mm.py --live` 缺成交/仓位回填：接 `account_all_trades` + `account_all_positions`。
-2. VPIN 桶大小应按标的日均名义额缩放（当前固定 $2000 + 至少 8 桶预热，薄盘标的上会过敏感）。
+2. ~~VPIN 桶大小固定 $2000~~ 已按标的日均名义额缩放：`params.vpin_bucket_usd(24h 名义额)`
+   取一分钟流量并夹在 $200–$20k，20 桶 ≈ 20 分钟流量；阈值本来就是该标的自身 P95，
+   两者合起来才让"熔断"在不同流动性标的上可比。预热门槛是 40 个已完结桶。
 3. `backtest.py` 的成交规则假定队尾（`through`）；接入真实队列位置需要按 order_id 的撮合回放。
 4. 训练数据需要连续录制；仓库不应长期提交 `data/`（已在 `.gitignore`）。
+5. 分时段判级目前只有 RTH 有 45 分钟样本 + HOLIDAY 一次 60 分钟录制；
+   PRE/POST/WEEKEND 仍需各录一次（`regime_report.py` 直接给出结果，不需要重训模型）。

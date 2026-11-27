@@ -5,8 +5,8 @@ Differences from the inherited `hyperliquid_sndk_live.py`, and why:
   inherited                                   here
   ------------------------------------------  ------------------------------------------
   REST poll of account + open orders, 1 s     event driven on the WS book; REST only at boot
-  cancel -> immediate local state             cancel has a 300 ms tail (LATENCY_S); a quote
-                                              is not considered gone until then
+  cancel -> immediate local state             cancel has a venue-tier tail (params.exposure_s);
+                                              a quote is not considered gone until then
   fixed MIN_SPREAD_BPS=8 for every symbol     per-symbol half floor from params.json, with
                                               tick, latency and GLFT terms
   model threshold hardcoded 0.60              threshold from artifacts/<v>/<sym>/metrics.json,
@@ -45,10 +45,9 @@ from signer import Order, build_signer  # noqa: E402
 
 log = logging.getLogger("lighter.mm")
 
-LATENCY_MS = 300
+LATENCY_MS = P.LATENCY_MS_BY_PROFILE["rh-standard"]["cancel"]  # set per venue in main()
 DRIFT_KILL_BPS = 8.5
 STALE_FEED_MS = 3000
-VPIN_BUCKET_USD = 2000.0
 VPIN_BUCKETS = 20
 VPIN_CUT = 0.70
 FREEZE_AFTER_KILL_S = 3.0
@@ -57,7 +56,7 @@ FREEZE_AFTER_KILL_S = 3.0
 class VPIN:
     """Notional-bucketed order-flow imbalance, 0..1. Fuse when >= 0.70."""
 
-    def __init__(self, bucket_usd: float = VPIN_BUCKET_USD, n: int = VPIN_BUCKETS):
+    def __init__(self, bucket_usd: float, n: int = VPIN_BUCKETS):
         self.bucket = bucket_usd
         self.imb = deque(maxlen=n)
         self.hist = deque(maxlen=400)   # every completed bucket, for self-calibration
@@ -103,7 +102,8 @@ class VPIN:
 
 
 class SymbolState:
-    def __init__(self, p: P.SymbolParams, max_order_usd: float, dry: bool):
+    def __init__(self, p: P.SymbolParams, max_order_usd: float, dry: bool,
+                 vpin_bucket_usd: float = P.VPIN_BUCKET_MIN_USD):
         self.p = p
         self.dry = dry
         self.books: deque = deque(maxlen=400)
@@ -114,7 +114,7 @@ class SymbolState:
         self.pending_free_at: dict[str, int] = {}
         self.last_requote_ms: dict[str, int] = {"buy": 0, "sell": 0}
         self.last_fill_ms = {"buy": 0, "sell": 0}
-        self.vpin = VPIN()
+        self.vpin = VPIN(vpin_bucket_usd)
         self.frozen_until_ms = 0
         self.last_mid = 0.0
         self.mid_hist = deque(maxlen=40)     # ~1 s at 25 ms
@@ -387,6 +387,8 @@ def main() -> int:
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
+    global LATENCY_MS
+    LATENCY_MS = P.LATENCY_MS_BY_PROFILE[P.profile_of(a.venue)]["cancel"]
 
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
@@ -416,8 +418,10 @@ def main() -> int:
                                market_type=m.market_type, price_decimals=m.price_decimals,
                                size_decimals=m.size_decimals, tick_bps=m.tick_bps(),
                                min_quote_usd=m.min_quote_amount, min_base=m.min_base_amount)
-        st = SymbolState(p, a.max_order_usd, dry=not a.live)
+        bucket = P.vpin_bucket_usd(reg[s].daily_ntl)
+        st = SymbolState(p, a.max_order_usd, dry=not a.live, vpin_bucket_usd=bucket)
         st.load_models(a.artifacts)
+        log.info("%s: vpin bucket $%.0f (24h ntl $%.0f)", s, bucket, reg[s].daily_ntl)
         states[s] = st
 
     signer = build_signer(a.venue, VENUES[a.venue]["rest"], a.live)

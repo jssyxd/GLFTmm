@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import glob
 import json
+import math
 import os
 import sys
 from collections import Counter
@@ -48,6 +49,39 @@ MAX_LEVELS = 40        # levels kept per side in the emitted book (state keeps a
 def book_files(root: str, venue: str, symbol: str) -> list[str]:
     d = os.path.join(root, venue, symbol.replace("/", "_"))
     return sorted(glob.glob(os.path.join(d, "books-*.jsonl")))
+
+
+def quantile(sorted_vals: list[float], q: float) -> float:
+    """Linear-interpolated quantile of an already-sorted list."""
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    pos = q * (len(sorted_vals) - 1)
+    lo = int(math.floor(pos))
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
+
+
+def sigma_1s_bps(ts_mids, min_obs: int = 60) -> float:
+    """bps per sqrt(second) from one-second mid observations, standard deviation.
+
+    Only pairs exactly one second apart are used: the recorder is stopped and restarted,
+    and treating a 52-second hole as a one-second return inflates sigma by an order of
+    magnitude.  Returns 0.0 when fewer than `min_obs` consecutive seconds exist.
+    """
+    sec_last: dict[int, float] = {}
+    for ts, mid in ts_mids:
+        if mid > 0:
+            sec_last[int(ts) // 1000] = mid
+    secs = sorted(sec_last)
+    rets = [math.log(sec_last[b] / sec_last[a])
+            for a, b in zip(secs, secs[1:]) if b - a == 1 and sec_last[a] > 0]
+    if len(rets) < min_obs:
+        return 0.0
+    mu = sum(rets) / len(rets)
+    var = sum((r - mu) ** 2 for r in rets) / (len(rets) - 1)
+    return math.sqrt(var) * 1e4
 
 
 def iter_frames(files: list[str]):

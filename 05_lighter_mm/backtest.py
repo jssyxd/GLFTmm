@@ -2,10 +2,11 @@
 
 The model that matters here and is missing from the inherited engine:
 
-  A quote cannot be withdrawn for 300 ms (standard account).  So the replay
-  simulates cancels as *effective 300 ms after the decision*, and a fill is only
+  A quote cannot be withdrawn for the account tier's cancel/modify delay
+  (200 ms RH standard, 300 ms mainnet standard).  So the replay
+  simulates cancels as *effective latency ms after the decision*, and a fill is only
   possible while a quote is live.  A symbol can look profitable in a naive replay
-  (quote, cancel instantly on drift) and be a guaranteed loser once 300 ms is
+  (quote, cancel instantly on drift) and be a guaranteed loser once the delay is
   enforced; this is the tool that separates the two.
 
 Fill model (conservative by default):
@@ -219,7 +220,8 @@ def main() -> int:
     ap.add_argument("--root", default="data/raw")
     ap.add_argument("--params", default="params/params.json")
     ap.add_argument("--requote-ms", type=int, default=250)
-    ap.add_argument("--latency-ms", type=int, default=300)
+    ap.add_argument("--latency-ms", type=int, default=0,
+                    help="cancel/modify delay; 0 = the venue's account profile (200 RH, 300 mainnet)")
     ap.add_argument("--fill-rule", default="through", choices=["through", "touch"])
     ap.add_argument("--half-bps", type=float, default=None)
     ap.add_argument("--sweep", default="", help="comma list of half-spreads to compare")

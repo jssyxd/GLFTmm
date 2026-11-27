@@ -21,7 +21,12 @@ XAG was graded TRADEABLE by one snapshot and REJECT by another taken minutes apa
 When `data/raw/<venue>/<sym>/books-*.jsonl` exists for a market (>= 500 both-sided
 events spanning >= 10 minutes), the verdict uses the MEDIAN of that recorded event
 stream, p10/p90 are written next to it, and sigma_1s comes from the recorded
-one-second mid returns instead of the 24h-change proxy.  Unrecorded markets keep
+one-second mid returns instead of the 24h-change proxy.
+
+The recorded median mixes sessions in frame proportion (mostly RTH, since that is what
+has been recorded).  That is the right default for "is this symbol worth quoting at
+all"; the per-session answer is `regime_report.py` (HOLIDAY spreads are *narrower* than
+RTH, so grading on the blend is not optimistic).  Unrecorded markets keep
 the snapshot grade and are labelled `src=snap`.
 
 Note on sigma: without a candles API (see lighter_client.py) a 24h volatility proxy
@@ -47,7 +52,7 @@ from collections import Counter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import params as P  # noqa: E402
-from book_replay import book_files, iter_books  # noqa: E402
+from book_replay import book_files, iter_books, quantile, sigma_1s_bps  # noqa: E402
 from lighter_client import Forbidden, Market, Rest, VenueError, load_registry  # noqa: E402
 
 SECONDS_PER_DAY = 86400.0
@@ -91,17 +96,6 @@ def sigma_proxy(m: Market) -> tuple[float, str]:
     return max(tick_bps * 0.5, 0.05), "tick_only"
 
 
-def _quantile(sorted_vals: list[float], q: float) -> float:
-    if not sorted_vals:
-        return 0.0
-    if len(sorted_vals) == 1:
-        return sorted_vals[0]
-    pos = q * (len(sorted_vals) - 1)
-    lo = int(math.floor(pos))
-    hi = min(lo + 1, len(sorted_vals) - 1)
-    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
-
-
 def recorded_features(root: str, venue: str, symbol: str, price_decimals: int) -> dict | None:
     """Time distribution of spread / top-5 depth / 1s vol from this repo's own books.
 
@@ -136,26 +130,16 @@ def recorded_features(root: str, venue: str, symbol: str, price_decimals: int) -
     spreads = sorted(s[2] for s in samples)
     depths = sorted(s[3] for s in samples)
     levels = sorted(s[4] for s in samples)
-    mid_p50 = _quantile(sorted(s[1] for s in samples), 0.5)
-    # one observation per second (last book of that second) -> bps per sqrt(second)
-    sec_last: dict[int, float] = {}
-    for ts, mid, _sp, _dp, _lv in samples:
-        sec_last[ts // 1000] = mid
-    secs = sorted(sec_last)
-    rets = [math.log(sec_last[b] / sec_last[a]) for a, b in zip(secs, secs[1:]) if sec_last[a] > 0]
-    sigma_1s = 0.0
-    if len(rets) >= 60:
-        mu = sum(rets) / len(rets)
-        var = sum((r - mu) ** 2 for r in rets) / (len(rets) - 1)
-        sigma_1s = math.sqrt(var) * 1e4
+    mid_p50 = quantile(sorted(s[1] for s in samples), 0.5)
+    sigma_1s = sigma_1s_bps((s[0], s[1]) for s in samples)
     out.update({
         "status": "ok",
         "mid": mid_p50,
-        "spread_p10": _quantile(spreads, 0.10),
-        "spread_p50": _quantile(spreads, 0.50),
-        "spread_p90": _quantile(spreads, 0.90),
-        "depth_p50": _quantile(depths, 0.50),
-        "levels": int(_quantile(levels, 0.5)),
+        "spread_p10": quantile(spreads, 0.10),
+        "spread_p50": quantile(spreads, 0.50),
+        "spread_p90": quantile(spreads, 0.90),
+        "depth_p50": quantile(depths, 0.50),
+        "levels": int(quantile(levels, 0.5)),
         "tick_bps": (10.0 ** -price_decimals) / mid_p50 * 1e4 if mid_p50 > 0 else 0.0,
         "sigma_1s_bps": sigma_1s,
     })
@@ -203,8 +187,9 @@ def build_params(venue: str, m: Market, f: dict, sigma_1s: float, verdict: str,
     # the REST last_price can be stale relative to the distribution being graded.
     tick_bps = dist.get("tick_bps") or (m.tick_bps() if m.last_price else 0.0)
     spread = f.get("spread_bps", 0.0)
-    latency_floor = P.latency_half_bps(0.0, sigma_1s)
-    half_floor = max(tick_bps, P.latency_half_bps(0.5, sigma_1s), 0.5 * spread, 0.5)
+    profile = P.profile_of(venue)
+    latency_floor = P.latency_half_bps(0.0, sigma_1s, profile)
+    half_floor = max(tick_bps, P.latency_half_bps(0.5, sigma_1s, profile), 0.5 * spread, 0.5)
     return P.SymbolParams(
         venue=venue,
         symbol=m.symbol,
@@ -228,6 +213,8 @@ def build_params(venue: str, m: Market, f: dict, sigma_1s: float, verdict: str,
         depth_usd=round(f.get("depth_usd", 0.0), 2),
         extra={
             "latency_floor_half_bps": round(latency_floor, 3),
+            "latency_profile": profile,
+            "exposure_s": round(P.exposure_s(profile), 3),
             "sigma_source": sigma_source,
             "measured_from": dist.get("measured_from", "snapshot"),
             "spread_p10_bps": round(dist["spread_p10"], 3) if dist.get("spread_p10") is not None else None,

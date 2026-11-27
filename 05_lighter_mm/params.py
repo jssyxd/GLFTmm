@@ -10,8 +10,9 @@ Three correction terms, in the order they bind:
   3. GLFT term         half >= (1/gamma)ln(1+gamma/k) + ((2q+1)gamma*sigma_px^2)/(2k*A)
 
 `T_exposure` is NOT the holding period — it is the time during which a quote cannot
-be withdrawn: 300 ms forced cancel delay + network jitter. That is why a node that
-quotes at 0.34 bps half-spread on NVDA is guaranteed to lose: term 2 alone is 1.8-2.8 bps.
+be withdrawn: the account tier's cancel/modify delay (200 ms standard on RH, 300 ms on
+mainnet) + network jitter. That is why a node that
+quotes at 0.34 bps half-spread on NVDA is guaranteed to lose: term 2 alone is 1.4-2.2 bps.
 
 No fee term: verified maker_fee = taker_fee = 0 on both deployments, with the fee
 switches enabled.  If a venue ever turns fees on, set `maker_fee_bps` and term 1
@@ -25,8 +26,29 @@ import math
 import os
 from dataclasses import dataclass, field, asdict
 
-LATENCY_S = 0.30       # Lighter standard account: cancel/modify enforced delay
 JITTER_S = 0.05        # observed network + block cadence allowance
+
+# Latency by account tier, from apidocs.lighter.xyz/docs/account-types (checked 2026-11-27):
+#   Standard        maker insert 200 ms, cancel/modify 200 ms, taker 300 ms
+#   Premium         maker/cancel 0 ms,     taker 200 ms
+# mainnet standard keeps a 300 ms cancel/modify delay; RH standard is the 200 ms tier.
+# The number that prices into the half-spread is `cancel`: the window during which a
+# resting quote cannot be withdrawn.  run_mm and nt_backtest derive from this table.
+LATENCY_MS_BY_PROFILE: dict[str, dict[str, int]] = {
+    "rh-standard": {"insert": 200, "cancel": 200, "taker": 300},
+    "rh-premium": {"insert": 0, "cancel": 0, "taker": 200},
+    "mainnet-standard": {"insert": 0, "cancel": 300, "taker": 300},
+}
+DEFAULT_PROFILE = {"rh": "rh-standard", "mainnet": "mainnet-standard"}
+
+
+def profile_of(venue: str) -> str:
+    return DEFAULT_PROFILE.get(venue, "rh-standard")
+
+
+def exposure_s(profile: str = "rh-standard", jitter_s: float = JITTER_S) -> float:
+    """Seconds a resting quote cannot be withdrawn: cancel/modify delay + jitter."""
+    return LATENCY_MS_BY_PROFILE[profile]["cancel"] / 1000.0 + jitter_s
 Z_CALM = 1.65          # 95%
 Z_TOXIC = 2.58         # 99%
 
@@ -146,18 +168,18 @@ def glft_half_bps(p: SymbolParams, mid: float, inv_units: float, sigma_1s_bps: f
 
 
 def latency_half_bps(p_toxic: float, sigma_1s_bps: float,
-                     latency_s: float = LATENCY_S, jitter_s: float = JITTER_S,
+                     profile: str = "rh-standard", jitter_s: float = JITTER_S,
                      z_calm: float = Z_CALM, z_toxic: float = Z_TOXIC) -> float:
     p = min(max(p_toxic, 0.0), 1.0)
     z = z_calm + (z_toxic - z_calm) * p
-    return z * sigma_1s_bps * math.sqrt(latency_s + jitter_s)
+    return z * sigma_1s_bps * math.sqrt(exposure_s(profile, jitter_s))
 
 
 def half_spread_bps(p: SymbolParams, mid: float, inv_units: float, sigma_1s_bps: float,
                     p_up: float, p_down: float, session_mult: float = 1.0,
                     maker_fee_bps: float = 0.0) -> tuple[float, dict]:
     tick_bps = p.tick / mid * 1e4 if mid else 0.0
-    latency = latency_half_bps(max(p_up, p_down), sigma_1s_bps)
+    latency = latency_half_bps(max(p_up, p_down), sigma_1s_bps, profile_of(p.venue))
     glft = glft_half_bps(p, mid, inv_units, sigma_1s_bps)
     fee = 2.5 * maker_fee_bps
     floor = max(p.half_floor_bps, tick_bps, fee)
@@ -173,6 +195,26 @@ def half_spread_bps(p: SymbolParams, mid: float, inv_units: float, sigma_1s_bps:
         half_ask = half
     return half, {"tick_bps": tick_bps, "latency": latency, "glft": glft,
                   "floor": floor, "half_bid": half_bid, "half_ask": half_ask}
+
+
+VPIN_BUCKET_MIN_USD = 200.0     # floor: below this a bucket is a handful of prints
+VPIN_BUCKET_MAX_USD = 20_000.0  # cap: above this the fuse reacts hours late
+VPIN_BUCKET_MINUTES = 1.0       # one minute of average notional per bucket
+
+
+def vpin_bucket_usd(daily_ntl: float, minutes: float = VPIN_BUCKET_MINUTES) -> float:
+    """USD notional per VPIN bucket, sized from the symbol's own flow.
+
+    A fixed bucket is the same mistake in both directions: 20 buckets of $2000 is
+    ~40 s of BTC flow (the fuse fires on noise) and ~20 min of a thin RH equity
+    (it fires after the move). Sizing a bucket at one minute of average notional
+    makes the 20-bucket window ~20 minutes of trading on every market, and the
+    relative threshold in `run_mm.VPIN` is then comparable across symbols.
+    """
+    if daily_ntl <= 0:
+        return VPIN_BUCKET_MIN_USD
+    return min(VPIN_BUCKET_MAX_USD, max(VPIN_BUCKET_MIN_USD,
+                                        daily_ntl / 1440.0 * minutes))
 
 
 def inventory_skew_bps(p: SymbolParams, inv_usd: float, sigma_1s_bps: float,
