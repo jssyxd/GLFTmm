@@ -179,6 +179,16 @@ def train_symbol(g: pd.DataFrame, symbol: str, venue: str, horizon_s: float,
             per[str(s)] = {"n": int(m_.sum()), "auc": round(float(T.auc(yte[m_], p[m_])), 3),
                            "base": round(float(yte[m_].mean()), 3)}
     out["by_session"] = per
+    # Pooled AUC over mixed sessions is inflated by session base-rate drift (PRE 0.7%
+    # vs RTH 18% on QQQ): the score only has to separate sessions, not trades.  The
+    # honest number is the n-weighted AUC computed inside each session.
+    if per:
+        w = sum(v["n"] for v in per.values())
+        out["auc_within_session"] = round(sum(v["auc"] * v["n"] for v in per.values()) / w, 4)
+        out["min_session_auc"] = round(min(v["auc"] for v in per.values()), 4)
+    out["usable"] = bool(per and out.get("met_bar") and out.get("auc_within_session", 0) >= 0.55
+                         and out.get("min_session_auc", 0) >= 0.50
+                         and out.get("pass_rate", 1) < 0.35)
     return out
 
 
