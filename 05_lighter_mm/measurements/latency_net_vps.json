@@ -1,0 +1,28 @@
+{
+ "rh": {
+  "market_id": 30,
+  "rest_rtt_ms_p50": 41.66,
+  "rest_rtt_ms_p90": 143.13,
+  "rest_rounds": 6,
+  "messages": 105,
+  "connect_ms": 287.3,
+  "subscribe_to_snapshot_ms": 82.3,
+  "update_gap_ms_p50": 52.29,
+  "update_gap_ms_p90": 299.41,
+  "venue_minus_local_ms_p50": 71.39,
+  "venue_minus_local_ms_p10": 50.92
+ },
+ "mainnet": {
+  "market_id": 0,
+  "rest_rtt_ms_p50": 117.77,
+  "rest_rtt_ms_p90": 193.64,
+  "rest_rounds": 5,
+  "messages": 284,
+  "connect_ms": 249.7,
+  "subscribe_to_snapshot_ms": 80.3,
+  "update_gap_ms_p50": 50.1,
+  "update_gap_ms_p90": 55.99,
+  "venue_minus_local_ms_p50": 50.34,
+  "venue_minus_local_ms_p10": 44.95
+ }
+}

@@ -7,7 +7,7 @@ Contract (same as the repo's audit rules, OMP_INSPECTOR_01):
 
 Sampling grid: every `grid_ms` (default 250 ms) because Lighter books update at
 event rate, not clock rate, and per-second sampling throws away the decision
-granularity that matters at a 300 ms cancel delay.
+granularity that matters at a sub-second cancel delay.
 
 Labels are DIRECTION-SPLIT on purpose. The repo's SNDK model used
 `|future_ret| > 5bps`, which cannot tell a buyer-side sweep from a seller-side one,
@@ -239,7 +239,10 @@ def load_dataset(root: str, venue: str, symbol: str, **kw) -> pd.DataFrame:
         kw["k_bps"] = round(max(3.0 * tick_bps, 3.0), 3)
     else:
         kw["k_bps"] = max(want, 1.5 * tick_bps)
-    return build(bdf, tdf, symbol, **kw)
+    out = build(bdf, tdf, symbol, **kw)
+    out.attrs["k_bps"] = kw["k_bps"]
+    out.attrs["tick_bps"] = tick_bps
+    return out
 
 
 def _infer_tick(bdf) -> float:

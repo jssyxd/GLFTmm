@@ -6,7 +6,7 @@ Outputs
 
 Verdict rules (all must hold for TRADEABLE):
 
-  measured_spread_bps >= max(6, 1.5 * latency_hurdle_bps)      # 300ms can be absorbed
+  measured_spread_bps >= max(6, 1.5 * latency_hurdle_bps)      # the RH 200 ms cancel can be absorbed
   daily_trades >= 500                                          # flow exists
   spread_pool_usd_day = notional_24h * spread_bps/1e4 >= 500    # the whole market pays this
   depth_top5_usd >= 5 * max_order_usd                          # you can quote 12 USDG without being the book
@@ -120,10 +120,19 @@ def recorded_features(root: str, venue: str, symbol: str, price_decimals: int) -
         return None
     samples.sort(key=lambda x: x[0])
     span_s = (samples[-1][0] - samples[0][0]) / 1000.0
-    out = {"rows": len(samples), "span_h": round(span_s / 3600.0, 3), "files": len(files),
+    # the recordings hold a 32-hour hole; grading on wall span would call 45 minutes of
+    # data "33 hours". Coverage excludes holes > 5 min.
+    cov_s, seg = 0.0, samples[0][0]
+    for prev, cur in zip(samples, samples[1:]):
+        if cur[0] - prev[0] > 300_000:
+            cov_s += (prev[0] - seg) / 1000.0
+            seg = cur[0]
+    cov_s += (samples[-1][0] - seg) / 1000.0
+    out = {"rows": len(samples), "span_h": round(span_s / 3600.0, 3),
+           "coverage_h": round(cov_s / 3600.0, 3), "files": len(files),
            "snapshots": stats.get("snapshot", 0), "crossed": stats.get("crossed", 0),
            "dropped": stats.get("dropped_invalid", 0)}
-    if len(samples) < REC_MIN_EVENTS or span_s < REC_MIN_SPAN_S:
+    if len(samples) < REC_MIN_EVENTS or cov_s < REC_MIN_SPAN_S:
         out["status"] = "thin"
         return out
 
@@ -278,7 +287,7 @@ def main() -> int:
                 verdict, reason, extra = verdict_for_numbers(
                     spread, f["depth_usd"], pool, m.daily_trades, rec["tick_bps"],
                     m.min_quote_amount, a.max_order_usd)
-                dist = dict(rec, measured_from=f"recorded {rec['span_h']:.2f}h/{rec['rows']}ev")
+                dist = dict(rec, measured_from=f"recorded {rec['coverage_h']:.2f}h/{rec['rows']}ev")
                 n_rec += 1
             else:
                 f = measured_features(rest, m)

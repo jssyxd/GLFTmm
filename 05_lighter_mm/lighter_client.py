@@ -345,7 +345,9 @@ async def stream(venue: str, market_ids: Iterable[int], on_book, on_trade, stop_
                     elif t == "update/order_book":
                         on_book(parse_book(msg), snapshot=False)
                     elif t in ("subscribed/trade", "update/trade"):
-                        for tr in parse_trades(msg):
+                        # the venue's `trades` array is newest-first; emit oldest-first so
+                        # every recorded/derived series stays monotonic in ts
+                        for tr in sorted(parse_trades(msg), key=lambda x: x["ts_ms"]):
                             on_trade(tr)
                     elif msg.get("error"):
                         raise VenueError(f"ws error: {msg['error']}")
@@ -363,7 +365,7 @@ class BookKeeper:
     ABSOLUTE size at each price (0 = level removed).  A frame's first level is
     therefore not the touch: `apply()` is the only supported way to get a book out.
 
-    A merged book that is strictly crossed means updates were lost (the 300 ms cancel
+    A merged book that is strictly crossed means updates were lost (the cancel
     path cannot be trusted on a stale book), so the market is marked invalid and its
     frames are dropped until the next snapshot.
     """

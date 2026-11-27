@@ -117,7 +117,7 @@ def run(book: list[dict], trades: list[dict], p: P.SymbolParams, half_bps_overri
 
             if target_bid and (live_bid == 0 or abs(live_bid - target_bid) >= p.tick - 1e-12):
                 if live_bid:
-                    pending_bid_at = ts + latency_ms          # <- the 300 ms
+                    pending_bid_at = ts + latency_ms          # <- the cancel delay
                 live_bid = 0.0
                 live_bid_ts = ts
                 # new order takes effect immediately once the cancel lands
@@ -173,19 +173,25 @@ def run(book: list[dict], trades: list[dict], p: P.SymbolParams, half_bps_overri
     span_h = max(1e-9, (book_ts[-1] - book_ts[0]) / 3.6e6)
     equity = cash + inv * end_mid
 
-    # attribution: spread captured at the fill vs 5s markout (positive = favourable)
+    # Two components, and they must not double count:
+    #   spread_capture = signed (mid at fill - our price)   <- what the quote earned instantly
+    #   drift_5s       = signed (mid at +5 s - mid at fill)  <- adverse selection only
+    #   net_edge       = capture + drift = signed (mid at +5 s - our price)
+    # The old code added |mid - px| to (mid_5s - px), counting the capture twice.
     spread_capture = 0.0
-    markout_5s = 0.0
+    drift_5s = 0.0
+    exit_edge = 0.0
     toxic_n = 0
     for f in fills:
         sign = 1.0 if f["side"] == "buy" else -1.0
-        spread_capture += abs(f["mid"] - f["px"]) * f["sz"]
+        spread_capture += (f["mid"] - f["px"]) * sign * f["sz"]
         if f["mid_5s"]:
-            mv = (f["mid_5s"] - f["px"]) * sign
-            markout_5s += mv * f["sz"]
-            if mv < 0:
+            drift = (f["mid_5s"] - f["mid"]) * sign
+            drift_5s += drift * f["sz"]
+            exit_edge += (f["mid_5s"] - f["px"]) * sign * f["sz"]
+            if drift < 0:
                 toxic_n += 1
-    markouts = [(f["mid_5s"] - f["px"]) * (1.0 if f["side"] == "buy" else -1.0) / f["px"] * 1e4
+    markouts = [(f["mid_5s"] - f["mid"]) * (1.0 if f["side"] == "buy" else -1.0) / f["px"] * 1e4
                 for f in fills if f["mid_5s"]]
     markouts.sort()
     med_markout = markouts[len(markouts) // 2] if markouts else 0.0
@@ -194,14 +200,15 @@ def run(book: list[dict], trades: list[dict], p: P.SymbolParams, half_bps_overri
         "symbol": p.symbol, "venue": p.venue, "fills": len(fills), "span_h": span_h,
         "fills_per_h": len(fills) / span_h,
         "gross_spread_usd": round(spread_capture, 6),
-        "markout_5s_usd": round(markout_5s, 6),
-        "adverse_5s_usd": round(-markout_5s, 6),
+        "markout_5s_usd": round(drift_5s, 6),
+        "adverse_5s_usd": round(-drift_5s, 6),
+        "exit_edge_5s_usd": round(exit_edge, 6),
         "inventory_end": round(inv, 6), "equity_usd": round(equity, 6),
         # decision metric: spread capture minus 5s adverse selection, both realised at
         # the fill. Excludes the residual inventory mark, which in a 30-minute sample
         # is dominated by where the price happens to end.
-        "net_edge_usd": round(spread_capture + markout_5s, 6),
-        "net_edge_bps_per_fill": round((spread_capture + markout_5s) /
+        "net_edge_usd": round(spread_capture + drift_5s, 6),
+        "net_edge_bps_per_fill": round((spread_capture + drift_5s) /
                                        max(1e-12, sum(f["sz"] * f["px"] for f in fills)) * 1e4, 3),
         "fills_per_usd_edge": round(spread_capture / max(1, len(fills)), 6),
         "toxic_fill_share": round(toxic_n / max(1, len(fills)), 3),
@@ -227,6 +234,8 @@ def main() -> int:
     ap.add_argument("--sweep", default="", help="comma list of half-spreads to compare")
     ap.add_argument("--csv", default="", help="write per-fill csv here")
     ap.add_argument("--no-session-scaling", action="store_true")
+    ap.add_argument("--session", default="all", choices=["all", "rth", "off"],
+                    help="slice the recording by US session (24/7 markets ignore this)")
     a = ap.parse_args()
 
     key = f"{a.venue}:{a.symbol}"
@@ -256,14 +265,34 @@ def main() -> int:
         return 2
     book.sort(key=lambda r: r["ts"])
     trades.sort(key=lambda r: r["ts"])
+    if a.session != "all" and R.is_equity(p.symbol):
+        keep = lambda ts: (R.session_of(ts, p.symbol).name == "RTH") == (a.session == "rth")  # noqa: E731
+        book = [b for b in book if keep(b["ts"])]
+        trades = [t for t in trades if keep(t["ts"])]
+        if not book:
+            print(f"[backtest] {key}: no books in session {a.session}")
+            return 2
+    latency_ms = a.latency_ms or P.LATENCY_MS_BY_PROFILE[P.profile_of(a.venue)]["cancel"]
+    # the recordings hold a 32-hour hole between sessions; dividing fills by wall time
+    # understates the rate ~30x. Rates use active time (holes > 5 min excluded).
+    bts_all = [b["ts"] for b in book]
+    active_ms, seg = 0, bts_all[0]
+    for prev, cur in zip(bts_all, bts_all[1:]):
+        if cur - prev > 300_000:
+            active_ms += prev - seg
+            seg = cur
+    active_ms += bts_all[-1] - seg
+    active_h = max(1e-9, active_ms / 3.6e6)
     print(f"[backtest] {key} books={len(book)} trades={len(trades)} "
-          f"span={(book[-1]['ts']-book[0]['ts'])/3.6e6:.2f}h latency={a.latency_ms}ms rule={a.fill_rule}")
+          f"active={active_h:.2f}h latency={latency_ms}ms rule={a.fill_rule}")
 
     sweeps = [float(x) for x in a.sweep.split(",") if x.strip()] if a.sweep else [a.half_bps]
     results = []
     for hb in sweeps:
-        res = run(book, trades, p, hb, a.requote_ms, a.latency_ms, a.fill_rule, p.q_max_usd,
+        res = run(book, trades, p, hb, a.requote_ms, latency_ms, a.fill_rule, p.q_max_usd,
                   not a.no_session_scaling)
+        res["active_h"] = round(active_h, 3)
+        res["fills_per_h"] = round(res["fills"] / active_h, 2)
         results.append(res)
         print(f"  half={('floor' if hb is None else f'{hb:g}bps'):>8}  fills={res['fills']:5d} "
               f"({res['fills_per_h']:.1f}/h)  gross=${res['gross_spread_usd']:+.4f}  "
@@ -273,7 +302,7 @@ def main() -> int:
 
     out = os.path.join("data", "backtest")
     os.makedirs(out, exist_ok=True)
-    stem = f"{a.venue}_{a.symbol.replace('/', '_')}"
+    stem = f"{a.venue}_{a.symbol.replace('/', '_')}_{a.session}_{a.fill_rule}"
     with open(os.path.join(out, f"{stem}.json"), "w", encoding="utf-8") as fh:
         json.dump([{k: v for k, v in r.items() if k != "_fills"} for r in results], fh, indent=2)
     if a.csv and results:

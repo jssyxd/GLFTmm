@@ -280,7 +280,7 @@ class MarketMaker:
             self.flatten(st, "stale_feed")
             return
 
-        # 2. impulse kill (cannot out-run 300 ms, so leave the book)
+        # 2. impulse kill (cannot out-run the 200 ms RH cancel, so leave the book)
         drift = st.mid_drift_1s_bps(now_ms)
         if abs(drift) >= DRIFT_KILL_BPS:
             self.flatten(st, f"drift_{drift:.1f}bps")

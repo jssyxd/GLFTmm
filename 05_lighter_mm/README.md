@@ -156,6 +156,15 @@ uv run --with nautilus_trader --with pandas --with pyarrow python 05_lighter_mm/
     --symbols INTC,USO --modes post_only,maker,taker --sessions rth,off
 python 05_lighter_mm/nt_backtest.py --self-test          # 下单/撤单/成交语义自检
 
+# 9b) 滚动回测：只交易 walkforward.py 每个 fold 的样本外窗口
+uv run --with nautilus_trader python 05_lighter_mm/nt_backtest.py \
+    --symbols INTC,USO,QQQ --modes post_only --walk-forward --out data/nt_wf_results
+
+# 9c) 真下单的延迟实测（需要 API key；在交易主机上跑，不在本机）
+LH_ACCOUNT=... LH_KEY_IDX=... LH_KEY=... \
+uv run --with lighter-sdk --with websockets python 05_lighter_mm/orders_probe.py \
+    --rounds 10 --i-know-this-places-orders
+
 # 10) 两个回测引擎互相校验（只能更严，不能矛盾）
 python 05_lighter_mm/cross_check.py
 ```
@@ -203,7 +212,7 @@ python 05_lighter_mm/cross_check.py
 
 未验证：
 - `signer.py --live`（无 API key；SDK 方法签名按文档编写，会显式报错而非静默失败）；
-- 撤单延迟的实际观测值（文档：RH Standard 200 ms / mainnet 300 ms，仅按文档建模）；
+- ~~撤单延迟的实际观测值~~ 已实测（交易主机，RH Standard，10 轮）：下单 send→生效 223.7 ms、撤单 send→生效 221.7 ms（中位），见 `measurements/latency_orders_rh.json` 与 ANALYSIS §10；尾部（p90/p99）仍缺 read-only token 做逐单撤单；
 - 实盘成交上报：`run_mm.py` 干跑用 prints 模拟成交，实盘需订阅 `account_all_trades` 并回填库存
   （官方 Nautilus 适配器已实现，故推荐生产用官方适配器）；
 - 每标的模型的实际判别力：录制 1 小时只够冒烟（`--allow-small`），不可用于决策。
