@@ -22,13 +22,18 @@ exec > >(tee -a "$LOG") 2>&1
 
 SCREEN=1
 SESSIONS="rth,off"
+TOP=${TOP:-0}          # 0 = every recorded symbol; N = top-N by EV among gated markets
+JOBS=${JOBS:-4}
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-screen) SCREEN=0; shift ;;
     --sessions) SESSIONS="$2"; shift 2 ;;
+    --top) TOP="$2"; shift 2 ;;
+    --jobs) JOBS="$2"; shift 2 ;;
     *) echo "unknown arg $1"; exit 2 ;;
   esac
 done
+export TOP JOBS SESSIONS
 
 fails=0
 step() { echo; echo "=== $(date -u +%FT%TZ) $* ==="; }
@@ -76,24 +81,47 @@ PYEOF
 step "3b/5 EV re-rank"
 run uv run --quiet --with numpy python 05_lighter_mm/mm_ev.py --top 30
 
-step "4/5 walk-forward per venue"
-for v in $VENUES; do
-  run uv run --quiet --with pandas --with numpy python 05_lighter_mm/walkforward.py --venue "$v" --symbols all
-done
+# choose the working set: every recorded symbol, or the top-N by EV among gated markets
+SYMS=$(python3 - <<'PYEOF'
+import glob, json, os
+want = int(os.environ.get("TOP", "0"))
+rec = set()
+for venue in os.listdir("data/raw"):
+    base = f"data/raw/{venue}"
+    if not os.path.isdir(base):
+        continue
+    for sym in os.listdir(base):
+        if glob.glob(f"{base}/{sym}/books-*.jsonl"):
+            rec.add(f"{venue}:{sym.replace('_', '/')}" if venue == "rh" else f"{venue}:{sym}")
+out = sorted(rec)
+if want > 0 and os.path.exists("data/mm_ev.json"):
+    ev = {r["market"]: r["ev_bps"] for r in json.load(open("data/mm_ev.json"))["markets"]
+          if r["gates_pass"]}
+    out = sorted([m for m in rec if m in ev], key=lambda m: -ev[m])[:want]
+print(" ".join(out))
+PYEOF
+)
+echo "[post] working set: $(echo "$SYMS" | wc -w) symbols, TOP=$TOP JOBS=$JOBS"
+if [[ -z "$SYMS" ]]; then echo "[post] nothing recorded"; exit 1; fi
+
+step "4/5 walk-forward per symbol (JOBS=$JOBS)"
+echo "$SYMS" | tr ' ' '\n' | xargs -P "$JOBS" -I{} bash -c '
+  v=${1%%:*}; s=${1#*:}
+  uv run --quiet --with pandas --with numpy python 05_lighter_mm/walkforward.py --venue "$v" --symbols "$s" \
+    || echo "[FAIL wf $1]"
+' _ {} || true
 
 step "5/5 backtests"
-for v in $VENUES; do
-  syms=$(ls "data/raw/$v" 2>/dev/null | sed 's/_/\//g' | paste -sd, -)
-  [[ -z "$syms" ]] && continue
-  run uv run --quiet --with nautilus_trader python 05_lighter_mm/nt_backtest.py \
-      --venue "$v" --symbols "$syms" --modes post_only,maker --sessions "$SESSIONS"
+echo "$SYMS" | tr ' ' '\n' | xargs -P "$JOBS" -I{} bash -c '
+  v=${1%%:*}; s=${1#*:}
+  uv run --quiet --with nautilus_trader python 05_lighter_mm/nt_backtest.py \
+      --venue "$v" --symbols "$s" --modes post_only,maker --sessions "'"$SESSIONS"'" \
+    || echo "[FAIL nt $1]"
   for rule in touch through; do
-    for sym in ${syms//,/ }; do
-      run uv run --quiet --with numpy python 05_lighter_mm/backtest.py \
-          --venue "$v" --symbol "$sym" --session rth --fill-rule "$rule"
-    done
+    uv run --quiet --with numpy python 05_lighter_mm/backtest.py --venue "$v" --symbol "$s" --session rth --fill-rule "$rule" \
+      || echo "[FAIL bt $1 $rule]"
   done
-done
+' _ {} || true
 run python3 05_lighter_mm/cross_check.py
 
 echo
