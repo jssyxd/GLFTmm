@@ -89,7 +89,19 @@ def calibration(path: str = CAL_FILE) -> tuple[float, float, list[dict], float]:
     return g, k, rows, float(np.sqrt(np.mean(np.square(resid))))
 
 
-def gate(m: dict, order_usd: float = 12.0) -> tuple[bool, list[str]]:
+def load_update_rates(path: str = "data/update_rates.json") -> dict:
+    """Optional: frames/hour per market, written by post_record_run.sh. A wide spread on a
+    book that updates 4 times per 6 minutes is a dead quote, not an opportunity - you cannot
+    even cancel into it. Absent file -> this gate is skipped and the output says so."""
+    if not os.path.exists(path):
+        return {}
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except ValueError:
+        return {}
+
+
+def gate(m: dict, order_usd: float = 12.0, frames_per_hour: float | None = None) -> tuple[bool, list[str]]:
     reasons = []
     spread = float(m.get("measured_spread_bps") or 0.0)
     tick = float(m.get("tick_bps") or 0.0)
@@ -101,6 +113,8 @@ def gate(m: dict, order_usd: float = 12.0) -> tuple[bool, list[str]]:
         reasons.append(f"prints {prints}<500")
     if depth < 5 * order_usd:
         reasons.append(f"depth {depth:.0f}<{5 * order_usd:.0f}")
+    if frames_per_hour is not None and frames_per_hour < 60:
+        reasons.append(f"book updates {frames_per_hour:.1f}/h <60 (dead book)")
     if (m.get("reason") or "").startswith("spread"):
         pass
     return (not reasons), reasons
@@ -115,6 +129,7 @@ def main() -> int:
     a = ap.parse_args()
 
     markets = load_markets(a.params)
+    rates = load_update_rates()
     g_cap, k_adv, cal_rows, resid = calibration()
     print(f"[ev] calibration from {len(cal_rows)} recorded post_only/RTH runs: "
           f"capture_efficiency g={g_cap:.2f}, adverse k={k_adv:.2f} "
@@ -133,7 +148,8 @@ def main() -> int:
         depth = float(m.get("depth_usd") or 0.0)
         prints = int(m.get("daily_trades") or 0)
         tick = float(m.get("tick_bps") or 0.0)
-        ok, why = gate(m, a.order_usd)
+        fph = rates.get(key)
+        ok, why = gate(m, a.order_usd, fph)
         adverse = k_adv * sigma * math.sqrt(5.0)
         ev = g_cap * half - adverse
         rows.append({
@@ -145,13 +161,15 @@ def main() -> int:
         "depth_usd": round(depth, 0), "prints_day": prints,
             "pool_usd_day": round(float(m.get("spread_pool_usd_day") or 0.0), 0),
             "gates_pass": ok, "gate_reasons": why,
+            "frames_per_hour": None if fph is None else round(float(fph), 1),
             "measured_from": (m.get("extra") or {}).get("measured_from", "snapshot"),
             "recorded": str((m.get("extra") or {}).get("measured_from", "")).startswith("recorded"),
         })
     rows.sort(key=lambda r: -r["ev_bps"])
 
     cand = [r for r in rows if r["gates_pass"] and r["ev_bps"] > 0 and not r["recorded"]]
-    print(f"\n[ev] {len(rows)} markets, {sum(1 for r in rows if r['gates_pass'])} pass the gates; "
+    print(f"\n[ev] update-rate gate: {'on' if rates else 'off (no data/update_rates.json)'}")
+    print(f"[ev] {len(rows)} markets, {sum(1 for r in rows if r['gates_pass'])} pass the gates; "
           f"{len(cand)} unrecorded markets with ev>0")
     hdr = (f"{'market':22s} {'ev_bps':>7s} {'half':>6s} {'adv':>6s} {'spread':>7s} "
            f"{'sigma1s':>8s} {'depth$':>9s} {'prints':>7s} {'pool$/d':>8s}")

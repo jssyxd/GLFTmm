@@ -48,7 +48,32 @@ else
   step "2/5 re-grade skipped (--no-screen)"
 fi
 
-step "3/5 EV re-rank"
+step "3/5 book update rate per market (a 4-frame-in-6-min book is a dead quote)"
+run python3 - <<'PYEOF'
+import glob, json, os
+rates = {}
+for venue in os.listdir("data/raw"):
+    for sym in os.listdir(f"data/raw/{venue}"):
+        files = sorted(glob.glob(f"data/raw/{venue}/{sym}/books-*.jsonl"))
+        if not files:
+            continue
+        ts = []
+        for f in files:
+            with open(f) as fh:
+                for line in fh:
+                    try:
+                        ts.append(json.loads(line)["ts"])
+                    except ValueError:
+                        continue
+        if len(ts) < 2:
+            continue
+        hours = max(1e-6, (max(ts) - min(ts)) / 3.6e6)
+        rates[f"{venue}:{sym.replace('_', '/')}" if venue == "rh" else f"{venue}:{sym}"] = round(len(ts) / hours, 1)
+json.dump(rates, open("data/update_rates.json", "w"), indent=1)
+print(f"[rates] {len(rates)} markets, median {sorted(rates.values())[len(rates)//2]:.1f} frames/h")
+PYEOF
+
+step "3b/5 EV re-rank"
 run uv run --quiet --with numpy python 05_lighter_mm/mm_ev.py --top 30
 
 step "4/5 walk-forward per venue"
