@@ -165,6 +165,14 @@ LH_ACCOUNT=... LH_KEY_IDX=... LH_KEY=... \
 uv run --with lighter-sdk --with websockets python 05_lighter_mm/orders_probe.py \
     --rounds 10 --i-know-this-places-orders
 
+# 9d) 尾部延迟：逐单撤单（Auth token 由 API key 现签；tokens/create 的
+#     sub_account_access 是布尔，写 "single" 会 400）
+uv run --with lighter-sdk --with websockets python 05_lighter_mm/tail_probe.py \
+    --rounds 40 --i-know-this-places-orders
+
+# 11) 横截面 EV 排行：哪些标的值得录（公式与拟合参数打印在输出里）
+uv run --with numpy python 05_lighter_mm/mm_ev.py --top 25
+
 # 10) 两个回测引擎互相校验（只能更严，不能矛盾）
 python 05_lighter_mm/cross_check.py
 ```

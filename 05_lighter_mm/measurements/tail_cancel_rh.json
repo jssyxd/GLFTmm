@@ -1,0 +1,224 @@
+{
+ "venue": "rh",
+ "account": <RH_ACCOUNT_INDEX>,
+ "market": 30,
+ "symbol": "INTC",
+ "rounds_requested": 20,
+ "rounds_measured": 20,
+ "errors": [],
+ "cancel_visible_ms": {
+  "p50": 255.3,
+  "p90": 266.6,
+  "p99": 274.0,
+  "min": 165.2,
+  "max": 274.0,
+  "mean": 247.0
+ },
+ "cancel_ack_ms": {
+  "p50": 176.7,
+  "p90": 224.1,
+  "p99": 246.0
+ },
+ "rounds": [
+  {
+   "round": 1,
+   "price": 56.81,
+   "size": 0.1761,
+   "order_index": 9007199173606020,
+   "place_ack_ms": 315.9,
+   "place_visible_ms": 208.8,
+   "cancel_ack_ms": 176.7,
+   "cancel_visible_ms": 252.9
+  },
+  {
+   "round": 2,
+   "price": 56.81,
+   "size": 0.1761,
+   "order_index": 9007199173606014,
+   "place_ack_ms": 179.2,
+   "place_visible_ms": 219.3,
+   "cancel_ack_ms": 235.6,
+   "cancel_visible_ms": 165.2
+  },
+  {
+   "round": 3,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605978,
+   "place_ack_ms": 176.9,
+   "place_visible_ms": 218.2,
+   "cancel_ack_ms": 176.0,
+   "cancel_visible_ms": 255.3
+  },
+  {
+   "round": 4,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605969,
+   "place_ack_ms": 176.9,
+   "place_visible_ms": 223.1,
+   "cancel_ack_ms": 224.1,
+   "cancel_visible_ms": 211.5
+  },
+  {
+   "round": 5,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605963,
+   "place_ack_ms": 221.3,
+   "place_visible_ms": 223.6,
+   "cancel_ack_ms": 191.2,
+   "cancel_visible_ms": 244.0
+  },
+  {
+   "round": 6,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605958,
+   "place_ack_ms": 174.7,
+   "place_visible_ms": 221.9,
+   "cancel_ack_ms": 176.9,
+   "cancel_visible_ms": 255.3
+  },
+  {
+   "round": 7,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605957,
+   "place_ack_ms": 239.7,
+   "place_visible_ms": 208.9,
+   "cancel_ack_ms": 172.4,
+   "cancel_visible_ms": 259.3
+  },
+  {
+   "round": 8,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605946,
+   "place_ack_ms": 275.9,
+   "place_visible_ms": 222.3,
+   "cancel_ack_ms": 175.6,
+   "cancel_visible_ms": 256.4
+  },
+  {
+   "round": 9,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605944,
+   "place_ack_ms": 177.6,
+   "place_visible_ms": 228.6,
+   "cancel_ack_ms": 174.1,
+   "cancel_visible_ms": 247.9
+  },
+  {
+   "round": 10,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605940,
+   "place_ack_ms": 183.4,
+   "place_visible_ms": 219.7,
+   "cancel_ack_ms": 177.2,
+   "cancel_visible_ms": 274.0
+  },
+  {
+   "round": 11,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605938,
+   "place_ack_ms": 173.8,
+   "place_visible_ms": 262.5,
+   "cancel_ack_ms": 188.5,
+   "cancel_visible_ms": 255.0
+  },
+  {
+   "round": 12,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605925,
+   "place_ack_ms": 170.8,
+   "place_visible_ms": 223.5,
+   "cancel_ack_ms": 174.9,
+   "cancel_visible_ms": 258.8
+  },
+  {
+   "round": 13,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605922,
+   "place_ack_ms": 173.8,
+   "place_visible_ms": 231.3,
+   "cancel_ack_ms": 174.6,
+   "cancel_visible_ms": 253.9
+  },
+  {
+   "round": 14,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605920,
+   "place_ack_ms": 177.8,
+   "place_visible_ms": 216.4,
+   "cancel_ack_ms": 172.3,
+   "cancel_visible_ms": 261.5
+  },
+  {
+   "round": 15,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605913,
+   "place_ack_ms": 175.1,
+   "place_visible_ms": 220.2,
+   "cancel_ack_ms": 192.9,
+   "cancel_visible_ms": 240.8
+  },
+  {
+   "round": 16,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605908,
+   "place_ack_ms": 173.1,
+   "place_visible_ms": 223.4,
+   "cancel_ack_ms": 175.4,
+   "cancel_visible_ms": 266.6
+  },
+  {
+   "round": 17,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605901,
+   "place_ack_ms": 187.3,
+   "place_visible_ms": 257.3,
+   "cancel_ack_ms": 177.8,
+   "cancel_visible_ms": 267.1
+  },
+  {
+   "round": 18,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605895,
+   "place_ack_ms": 178.1,
+   "place_visible_ms": 208.1,
+   "cancel_ack_ms": 174.8,
+   "cancel_visible_ms": 214.4
+  },
+  {
+   "round": 19,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605888,
+   "place_ack_ms": 174.9,
+   "place_visible_ms": 221.8,
+   "cancel_ack_ms": 246.0,
+   "cancel_visible_ms": 240.7
+  },
+  {
+   "round": 20,
+   "price": 56.9,
+   "size": 0.1758,
+   "order_index": 9007199173605885,
+   "place_ack_ms": 172.7,
+   "place_visible_ms": 230.8,
+   "cancel_ack_ms": 171.8,
+   "cancel_visible_ms": 259.1
+  }
+ ]
+}
