@@ -75,11 +75,18 @@ class Writer:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--venue", default="rh", choices=["rh", "mainnet"])
-    ap.add_argument("--symbols", required=True, help="comma separated, e.g. USO,XAG,INTC")
+    ap.add_argument("--symbols", default="", help="comma separated, e.g. USO,XAG,INTC")
+    ap.add_argument("--symbols-file", default="", help="file with one symbol per line (or comma separated)")
     ap.add_argument("--minutes", type=float, default=30.0)
     ap.add_argument("--out", default="data/raw")
     ap.add_argument("--registry", default="", help="optional params/markets JSON to avoid REST")
     args = ap.parse_args()
+    if args.symbols_file:
+        raw = open(args.symbols_file, encoding="utf-8").read().replace(",", "\n")
+        args.symbols = ",".join(x.strip() for x in raw.splitlines() if x.strip())
+    if not args.symbols:
+        print("[FATAL] need --symbols or --symbols-file")
+        return 2
 
     if args.symbols.upper() in ("ALL", "ALL_TRADEABLE"):
         # every market on the venue; with ALL_TRADEABLE restrict to params verdicts
@@ -103,8 +110,14 @@ def main() -> int:
             reg_all = load_registry(args.venue, rest)
             ids = {s: reg_all[s].market_id for s in symbols if s in reg_all}
     elif args.registry and os.path.exists(args.registry):
-        reg = json.load(open(args.registry))
-        ids = {s: int(reg["markets"][s]["market_id"]) for s in symbols if s in reg["markets"]}
+        # params.json keys are "venue:SYMBOL"; accept both that and a bare symbol
+        reg = json.load(open(args.registry))["markets"]
+        ids = {}
+        for s in symbols:
+            for key in (f"{args.venue}:{s}", s):
+                if key in reg:
+                    ids[s] = int(reg[key]["market_id"])
+                    break
     else:
         rest = Rest(args.venue)
         registry = load_registry(args.venue, rest)
