@@ -3,19 +3,23 @@
 Per observed trade t (the venue's trade channel is sampled, so this is a sample of
 taker prints, not the full tape):
 
-    markout_bps = sign * (mid(t+H) / mid(t) - 1) * 1e4        sign = +1 buy, -1 sell
-    toxic       = markout_bps >= k_bps                        (the maker got run over)
+    markout_h = sign * (mid(t+h) / mid(t) - 1) * 1e4        sign = +1 buy, -1 sell
+    toxic_h   = markout_h >= k                              (the maker got run over)
 
 Features use only data with ts <= t (the trade itself is included: the decision is
-made after observing a print, and the label is the future).  `mid(t+H)` is the last
-book update at or before t+H, and the row is dropped unless a book update happens
-strictly inside (t, t+H] -- otherwise a data hole would fake a stale markout.
+made after observing a print, and the label is the future).  `mid(t+h)` is the first
+book update at or after t+h; a row whose interval crosses a >5 min data hole, or that
+runs past the end of the recording, is dropped.
 
-Artifacts: artifacts/toxicity/<venue>_<symbol>.json (schema mirrors trainer.py).
+Features (18): trade-side flow + TRUE top-of-book OFI (Cont-Kukanov-Stoikov, computed
+on the merged book at event granularity, not on a REST snapshot) + Garman-Klass and
+Parkinson volatility from 1 s OHLC + book state at t.
+
+Artifacts: artifacts/toxicity/<venue>_<symbol>_<h>s.json
 
 CLI:
-  uv run --with pandas --with numpy python 05_lighter_mm/toxicity.py \
-      --venue rh --symbols SPY,QQQ,NVDA,XAG --horizon-s 5
+  uv run --quiet --with pandas --with numpy python 05_lighter_mm/toxicity.py \
+      --venue rh --symbols SPY,QQQ --horizons 1,5,15,30
 """
 
 from __future__ import annotations
@@ -33,28 +37,73 @@ import features as F  # noqa: E402
 import gbdt  # noqa: E402
 import regime as regime_mod  # noqa: E402
 import trainer as T  # noqa: E402
-import walkforward as W  # noqa: E402
 
 pd = F.pd
 EPS = 1e-9
 MIN_ROWS = 1500
 MIN_POS = 50
+LN2 = np.log(2.0)
 
 
-def _asof_mid(bts: np.ndarray, bmid: np.ndarray, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Last book index/mid with ts <= q, for every q. -1 where none."""
-    i = np.searchsorted(bts, q, side="right") - 1
-    mid = np.where(i >= 0, bmid[np.maximum(i, 0)], np.nan)
-    return i, mid
+# ------------------------------------------------------------------ helpers
+def _asof_lt(ts: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """Index of the last element with ts <= q (-1 if none)."""
+    return np.searchsorted(ts, q, side="right") - 1
 
 
-def _window_ret(bts, bmid, q, window_ms):
-    _, m0 = _asof_mid(bts, bmid, q)
-    _, m1 = _asof_mid(bts, bmid, q - window_ms)
-    return np.log(np.maximum(m0, EPS) / np.maximum(m1, EPS)) * 1e4
+def _asof_ge(ts: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """Index of the first element with ts >= q (len if none)."""
+    return np.searchsorted(ts, q, side="left")
 
 
-def build_events(bdf, tdf, symbol: str, horizon_s: float = 5.0, k_bps: float | None = None):
+def _win_sum(cum: np.ndarray, ts: np.ndarray, q: np.ndarray, window_ms: int) -> np.ndarray:
+    """cum[hi] - cum[lo] over book events in (q-window, q]."""
+    hi = np.searchsorted(ts, q, side="right")
+    lo = np.searchsorted(ts, q - window_ms, side="right")
+    return cum[hi] - cum[lo]
+
+
+def book_ofi(bdf) -> tuple[np.ndarray, np.ndarray]:
+    """Cont-Kukanov-Stoikov top-of-book OFI, per merged book event, plus cumsum."""
+    bb = bdf["bb"].to_numpy(float)
+    ba = bdf["ba"].to_numpy(float)
+    bs = bdf["bsz"].to_numpy(float)
+    as_ = bdf["asz"].to_numpy(float)
+    pbb = np.concatenate([[bb[0]], bb[:-1]])
+    pba = np.concatenate([[ba[0]], ba[:-1]])
+    pbs = np.concatenate([[bs[0]], bs[:-1]])
+    pas = np.concatenate([[as_[0]], as_[:-1]])
+    dwb = np.where(bb > pbb, bs, np.where(bb == pbb, bs - pbs, -pbs))
+    dwa = np.where(ba < pba, as_, np.where(ba == pba, as_ - pas, -pas))
+    ofi = dwb - dwa
+    return ofi, np.concatenate([[0.0], np.cumsum(ofi)])
+
+
+def vol_terms(bdf):
+    """1 s OHLC -> cumulative sums of the Parkinson and Garman-Klass per-second terms."""
+    idx = pd.to_datetime(bdf["ts"].to_numpy(), unit="ms")
+    mid = ((bdf["bb"] + bdf["ba"]) / 2.0).to_numpy(float)
+    ohlc = pd.Series(mid, index=idx).resample("1s").agg(["first", "max", "min", "last"]).dropna()
+    hi, lo, op, cl = ohlc["max"].to_numpy(), ohlc["min"].to_numpy(), ohlc["first"].to_numpy(), ohlc["last"].to_numpy()
+    hl = np.log(np.maximum(hi, EPS) / np.maximum(lo, EPS)) ** 2
+    co = np.log(np.maximum(cl, EPS) / np.maximum(op, EPS)) ** 2
+    park = hl / (4.0 * LN2)                       # sigma^2 per second (Parkinson)
+    gk = 0.5 * hl - (2.0 * LN2 - 1.0) * co        # sigma^2 per second (Garman-Klass)
+    sec_ts = np.asarray(ohlc.index.astype("int64")) // 1_000_000
+    return sec_ts, park, gk
+
+
+def _rolling_asof(sec_ts, vals, q, window_s):
+    """Mean of per-second values over the `window_s` seconds ending at each q (as-of)."""
+    cum = np.concatenate([[0.0], np.cumsum(vals)])
+    hi = np.searchsorted(sec_ts, q, side="right")
+    lo = np.searchsorted(sec_ts, q - window_s * 1000, side="right")
+    n = np.maximum(hi - lo, 1)
+    return (cum[hi] - cum[lo]) / n
+
+
+# ------------------------------------------------------------------ build
+def build_events(bdf, tdf, symbol: str, horizons: list[int], k_bps: float | None = None):
     if tdf.empty or bdf.empty:
         return pd.DataFrame(), {}
     bts = bdf["ts"].to_numpy()
@@ -64,113 +113,126 @@ def build_events(bdf, tdf, symbol: str, horizon_s: float = 5.0, k_bps: float | N
     k = float(k_bps) if k_bps else max(3.0 * tick_bps, 3.0)
 
     q = tdf["ts"].to_numpy()
-    i0, mid0 = _asof_mid(bts, bmid, q)
-    H = int(horizon_s * 1000)
-    # markout at the first book update at or after t+H. Requiring an update *inside*
-    # (t, t+H] would condition the sample on future activity (the label's own driver)
-    # and inflate AUC; only data holes and the end of the recording drop a row.
-    j = np.searchsorted(bts, q + H, side="left")
-    ok_j = j < len(bts)
-    jj = np.minimum(j, len(bts) - 1)
-    mid1 = bmid[jj]
+    i0 = _asof_lt(bts, q)
+    mid0 = bmid[np.maximum(i0, 0)]
+
     gap = np.diff(bts)
-    big = np.concatenate([[0], np.cumsum(gap > 300_000)])
-    crosses_hole = np.zeros(len(q), dtype=bool)
-    crosses_hole[ok_j] = (big[np.maximum(jj[ok_j], 0)] - big[np.maximum(i0[ok_j], 0)]) > 0
-    fresh = ok_j & ~crosses_hole
-    side = tdf["side"].to_numpy()
-    sign = np.where(side == "buy", 1.0, -1.0)
-    markout = np.where(fresh, sign * np.log(np.maximum(mid1, EPS) / np.maximum(mid0, EPS)) * 1e4, np.nan)
-    stale_s = np.where(fresh, (bts[jj] - (q + H)) / 1000.0, np.nan)
+    big = np.concatenate([[0], np.cumsum(gap > 300_000)])   # cumulative hole count
+
+    ofi, ofi_cum = book_ofi(bdf)
+    sec_ts, park, gk = vol_terms(bdf)
+    sig_park_15 = np.sqrt(np.maximum(_rolling_asof(sec_ts, park, q, 15), 0.0)) * 1e4
+    sig_gk_15 = np.sqrt(np.maximum(_rolling_asof(sec_ts, gk, q, 15), 0.0)) * 1e4
+    sig_gk_60 = np.sqrt(np.maximum(_rolling_asof(sec_ts, gk, q, 60), 0.0)) * 1e4
 
     g = pd.DataFrame({
         "ts": q,
-        "side_sign": sign,
+        "side_sign": np.where(tdf["side"].to_numpy() == "buy", 1.0, -1.0),
         "log_usd": np.log(np.maximum(tdf["usd"].to_numpy(), 1.0)),
+        # taker-flow imbalance (signed USD share)
         "ofi_1s": F._ofi(tdf, q, 1_000),
         "ofi_5s": F._ofi(tdf, q, 5_000),
         "ofi_30s": F._ofi(tdf, q, 30_000),
         "n_tr_5s": F._counts(tdf, q, 5_000),
         "n_tr_30s": F._counts(tdf, q, 30_000),
+        # book OFI (Cont-Kukanov-Stoikov on merged top of book)
+        "bk_ofi_1s": _win_sum(ofi_cum, bts, q, 1_000),
+        "bk_ofi_5s": _win_sum(ofi_cum, bts, q, 5_000),
+        "bk_ofi_30s": _win_sum(ofi_cum, bts, q, 30_000),
+        # volatility
+        "sig_park_15s": sig_park_15,
+        "sig_gk_15s": sig_gk_15,
+        "sig_gk_60s": sig_gk_60,
         "rv_15s": F._realized_vol(bdf, q, 15_000),
-        "ret_1s": _window_ret(bts, bmid, q, 1_000),
-        "ret_5s": _window_ret(bts, bmid, q, 5_000),
-        "ret_30s": _window_ret(bts, bmid, q, 30_000),
-        "markout_bps": markout,
-        "markout_lag_s": stale_s,
+        "ret_1s": np.log(np.maximum(mid0, EPS) / np.maximum(bmid[np.maximum(_asof_lt(bts, q - 1_000), 0)], EPS)) * 1e4,
+        "ret_5s": np.log(np.maximum(mid0, EPS) / np.maximum(bmid[np.maximum(_asof_lt(bts, q - 5_000), 0)], EPS)) * 1e4,
+        "ret_30s": np.log(np.maximum(mid0, EPS) / np.maximum(bmid[np.maximum(_asof_lt(bts, q - 30_000), 0)], EPS)) * 1e4,
     })
-    # book state as of the trade (nearest update at or before t)
+
     idx = np.maximum(i0, 0)
-    bb = bdf["bb"].to_numpy()[idx]
-    ba = bdf["ba"].to_numpy()[idx]
-    bsz = bdf["bsz"].to_numpy()[idx]
-    asz = bdf["asz"].to_numpy()[idx]
-    b5 = bdf["bid5"].to_numpy()[idx]
-    a5 = bdf["ask5"].to_numpy()[idx]
+    bb, ba = bdf["bb"].to_numpy()[idx], bdf["ba"].to_numpy()[idx]
+    bsz, asz = bdf["bsz"].to_numpy()[idx], bdf["asz"].to_numpy()[idx]
+    b5, a5 = bdf["bid5"].to_numpy()[idx], bdf["ask5"].to_numpy()[idx]
     m = (bb + ba) / 2.0
     g["spread_bps"] = np.where(m > 0, (ba - bb) / np.maximum(m, EPS) * 1e4, 0.0)
     g["obi_top1"] = (bsz - asz) / np.maximum(bsz + asz, EPS)
     g["obi_top5"] = (b5 - a5) / np.maximum(b5 + a5, EPS)
     g["log_depth_ratio5"] = np.log((b5 + 1.0) / (a5 + 1.0))
-    prev_t = np.concatenate([[q[0]], q[:-1]])
-    g["since_trade_ms"] = (g["ts"] - prev_t).astype(float)
+    g["since_trade_ms"] = (g["ts"] - np.concatenate([[q[0]], q[:-1]])).astype(float)
 
-    g = g[np.isfinite(g["markout_bps"])].reset_index(drop=True)
-    g["toxic"] = (g["markout_bps"] >= k).astype(int)
+    valid = np.ones(len(g), dtype=bool)
+    meta_h = {}
+    for h in horizons:
+        j = _asof_ge(bts, q + h * 1000)
+        ok = j < len(bts)
+        jj = np.minimum(j, len(bts) - 1)
+        crosses = np.zeros(len(q), dtype=bool)
+        crosses[ok] = (big[np.maximum(jj[ok], 0)] - big[np.maximum(i0[ok], 0)]) > 0
+        good = ok & ~crosses
+        mid1 = bmid[jj]
+        mk = np.where(good, g["side_sign"].to_numpy() * np.log(np.maximum(mid1, EPS) / np.maximum(mid0, EPS)) * 1e4, np.nan)
+        g[f"markout_{h}s"] = mk
+        g[f"toxic_{h}s"] = (mk >= k).astype(float)
+        g.loc[~good, f"toxic_{h}s"] = np.nan
+        valid &= good
+        meta_h[h] = {"rows": int(good.sum()),
+                     "base": round(float(np.nanmean(g[f"toxic_{h}s"])), 4)}
+    g = g[valid].reset_index(drop=True)
     meta = {"symbol": symbol, "k_bps": round(k, 3), "tick_bps": round(tick_bps, 4),
-            "horizon_s": horizon_s, "rows": int(len(g)),
-            "base_rate": round(float(g["toxic"].mean()) if len(g) else 0.0, 4),
-            "mean_markout_bps": round(float(g["markout_bps"].mean()) if len(g) else 0.0, 3)}
+            "horizons": horizons, "rows": int(len(g)), "per_h": meta_h,
+            "mean_markout_5s_bps": round(float(g["markout_5s"].mean()), 3) if 5 in horizons else None}
     return g, meta
 
 
 FEATURES = ["side_sign", "log_usd", "ofi_1s", "ofi_5s", "ofi_30s", "n_tr_5s", "n_tr_30s",
+            "bk_ofi_1s", "bk_ofi_5s", "bk_ofi_30s", "sig_park_15s", "sig_gk_15s", "sig_gk_60s",
             "spread_bps", "obi_top1", "obi_top5", "log_depth_ratio5", "rv_15s",
             "ret_1s", "ret_5s", "ret_30s", "since_trade_ms"]
 
 
-def train_symbol(g: pd.DataFrame, symbol: str, venue: str, horizon_s: float,
-                 allow_small: bool = False) -> dict:
-    out = {"symbol": symbol, "venue": venue, "rows": int(len(g))}
+def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: bool = False) -> dict:
+    out = {"symbol": symbol, "venue": venue, "horizon_s": h, "rows": int(len(g))}
+    y_all = g[f"toxic_{h}s"]
     if len(g) < MIN_ROWS and not allow_small:
         out["skipped"] = f"insufficient rows={len(g)} < {MIN_ROWS}"
         return out
-    npos = int(g["toxic"].sum())
-    if npos < MIN_POS and not allow_small:
-        out["skipped"] = f"insufficient positives={npos} < {MIN_POS}"
+    npos_all = int(y_all.sum())
+    if npos_all < MIN_POS and not allow_small:
+        out["skipped"] = f"insufficient positives={npos_all} < {MIN_POS}"
         return out
-    # time-ordered split, purge H at the boundary; segments keep folds off the holes
-    n = len(g)
-    cut_ts = int(g["ts"].iloc[int(0.7 * n)])
-    tr = g[g["ts"] < cut_ts - horizon_s * 1000]
+
+    cut_ts = int(g["ts"].iloc[int(0.7 * len(g))])
+    tr = g[g["ts"] < cut_ts - h * 1000]
     te = g[g["ts"] >= cut_ts]
-    if len(tr) < 200 or len(te) < 200 or tr["toxic"].nunique() < 2 or te["toxic"].nunique() < 2:
+    ytr, yte = tr[f"toxic_{h}s"].to_numpy(int), te[f"toxic_{h}s"].to_numpy(int)
+    if len(tr) < 200 or len(te) < 200 or len(np.unique(ytr)) < 2 or len(np.unique(yte)) < 2:
         out["skipped"] = f"split degenerate train={len(tr)} test={len(te)}"
         return out
-    Xtr, ytr = tr[FEATURES].to_numpy(float), tr["toxic"].to_numpy(int)
-    Xte, yte = te[FEATURES].to_numpy(float), te["toxic"].to_numpy(int)
+
+    Xtr = tr[FEATURES].to_numpy(float)
+    Xte = te[FEATURES].to_numpy(float)
     booster = gbdt.StumpBooster().fit(Xtr, ytr, Xte, yte, FEATURES)
     p = booster.predict_proba(Xte)
-    thr, metrics = T.pick_threshold(yte, p, target_precision=0.45, min_recall=0.20)
+    base = float(yte.mean())
+    thr, metrics = T.pick_threshold(yte, p, target_precision=max(0.45, 3.0 * base), min_recall=0.20)
     auc = T.auc(yte, p)
-    # interpretable check: mean markout in predicted deciles, out of time
-    order = np.argsort(p)
-    dec = np.array_split(order, 10)
-    decile = [round(float(np.nanmean(te["markout_bps"].to_numpy()[d])), 2) for d in dec]
+
     out.update({
         "train_rows": int(len(tr)), "test_rows": int(len(te)),
-        "train_base": round(float(ytr.mean()), 4), "test_base": round(float(yte.mean()), 4),
+        "train_base": round(float(ytr.mean()), 4), "test_base": round(base, 4),
+        "positives": int(yte.sum()),
         "auc": round(float(auc), 4), "brier": round(float(T.brier(yte, p)), 4),
         "threshold": round(float(thr), 4), "pass_rate": round(float((p >= thr).mean()), 4),
-        **{k: (round(float(v), 4) if isinstance(v, (int, float, np.floating)) else v)
-           for k, v in metrics.items()},
-        "markout_by_pred_decile_bps": decile,
-        "side_sign_only_auc": round(float(T.auc(yte, te["side_sign"].to_numpy())), 4),
-        "usable": bool(auc >= 0.55 and float((p >= thr).mean()) < 0.35),
-        "smoke": bool(len(g) < 20000),
-        "features": FEATURES, "met_bar": bool(metrics.get("met_bar")),
+        "precision": round(float(metrics.get("precision", 0.0)), 4),
+        "recall": round(float(metrics.get("recall", 0.0)), 4),
+        "met_bar": bool(metrics.get("met_bar")),
+        "lift": round(float(metrics.get("precision", 0.0)) / max(base, 1e-9), 3),
+        "features": FEATURES, "usable": False,
     })
-    # per-session AUC where there is enough data
+    mk = te[f"markout_{h}s"].to_numpy(float)
+    order = np.argsort(p)
+    out["markout_by_pred_decile_bps"] = [round(float(np.nanmean(mk[d])), 2) for d in np.array_split(order, 10)]
+
     sess = np.array([regime_mod.session_of(int(t), symbol).name for t in te["ts"]])
     per = {}
     for s in np.unique(sess):
@@ -179,16 +241,17 @@ def train_symbol(g: pd.DataFrame, symbol: str, venue: str, horizon_s: float,
             per[str(s)] = {"n": int(m_.sum()), "auc": round(float(T.auc(yte[m_], p[m_])), 3),
                            "base": round(float(yte[m_].mean()), 3)}
     out["by_session"] = per
-    # Pooled AUC over mixed sessions is inflated by session base-rate drift (PRE 0.7%
-    # vs RTH 18% on QQQ): the score only has to separate sessions, not trades.  The
-    # honest number is the n-weighted AUC computed inside each session.
     if per:
         w = sum(v["n"] for v in per.values())
         out["auc_within_session"] = round(sum(v["auc"] * v["n"] for v in per.values()) / w, 4)
         out["min_session_auc"] = round(min(v["auc"] for v in per.values()), 4)
-    out["usable"] = bool(per and out.get("met_bar") and out.get("auc_within_session", 0) >= 0.55
-                         and out.get("min_session_auc", 0) >= 0.50
-                         and out.get("pass_rate", 1) < 0.35)
+    out["usable"] = bool(
+        out.get("met_bar")
+        and out.get("lift", 0) >= 3.0
+        and out.get("auc_within_session", 0) >= 0.65
+        and out.get("min_session_auc", 0) >= 0.50
+        and out.get("pass_rate", 1) < 0.35
+        and out.get("recall", 0) >= 0.20)
     return out
 
 
@@ -197,33 +260,28 @@ def main() -> int:
     ap.add_argument("--root", default="data/raw")
     ap.add_argument("--venue", default="rh")
     ap.add_argument("--symbols", required=True)
-    ap.add_argument("--horizon-s", type=float, default=5.0)
+    ap.add_argument("--horizons", default="1,5,15,30")
     ap.add_argument("--k-bps", type=float, default=0.0, help="0 = auto max(3*tick,3bps)")
     ap.add_argument("--allow-small", action="store_true")
     ap.add_argument("--out", default="artifacts/toxicity")
     a = ap.parse_args()
+    horizons = [int(x) for x in a.horizons.split(",") if x.strip()]
 
     os.makedirs(a.out, exist_ok=True)
-    summary = {}
     for sym in a.symbols.split(","):
         sym = sym.strip()
         if not sym:
             continue
         bdf, tdf = F.load_recording(a.root, a.venue, sym)
-        g, meta = build_events(bdf, tdf, sym, a.horizon_s, a.k_bps or None)
-        res = train_symbol(g, sym, a.venue, a.horizon_s, a.allow_small)
-        res["k_bps"] = meta.get("k_bps")
-        summary[sym] = res
-        print(f"{sym:8s} rows={res.get('rows')} base={res.get('test_base', meta.get('base_rate'))} "
-              f"auc={res.get('auc')} brier={res.get('brier')} thr={res.get('threshold')} "
-              f"pass={res.get('pass_rate')} by_session={res.get('by_session')} "
-              f"deciles={res.get('markout_by_pred_decile_bps')}", flush=True)
-        with open(os.path.join(a.out, f"{a.venue}_{sym.replace('/', '_')}_{int(a.horizon_s)}s.json"), "w") as fh:
-            json.dump(res, fh, indent=1)
-    with open(os.path.join(a.out, "summary.json"), "w") as fh:
-        json.dump(summary, fh, indent=1)
-    ok = [s for s, r in summary.items() if r.get("usable")]
-    print(f"[toxicity] {len(summary)} symbols, usable={ok or 'none'}")
+        g, meta = build_events(bdf, tdf, sym, horizons, a.k_bps or None)
+        for h in horizons:
+            res = train_one(g, sym, a.venue, h, a.allow_small)
+            res["k_bps"] = meta.get("k_bps")
+            with open(os.path.join(a.out, f"{a.venue}_{sym.replace('/', '_')}_{h}s.json"), "w") as fh:
+                json.dump(res, fh, indent=1)
+            print(f"{sym:8s} H={h:2d}s rows={res.get('rows')} pos={res.get('positives')} "
+                  f"auc_ws={res.get('auc_within_session')} lift={res.get('lift')} "
+                  f"pass={res.get('pass_rate')} {'PASS' if res.get('usable') else ''}", flush=True)
     return 0
 
 
