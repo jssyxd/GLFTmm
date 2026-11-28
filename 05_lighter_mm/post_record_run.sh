@@ -157,7 +157,8 @@ echo "$SYMS" | tr ' ' '\n' | xargs -P "$JOBS" -I{} bash -c '
 
 step "4b/5 toxicity on taker flow (adverse markout at t+H, time-split + purge)"
 run uv run --quiet --with pandas --with numpy python 05_lighter_mm/toxicity.py \
-    --venue rh --symbols "${TOX_SYMS:-SPY,QQQ,NVDA,XAG}" --horizon-s 5
+    --venue rh --symbols "${TOX_SYMS:-SPY,QQQ,NVDA,XAG}" --horizons 1,5 \
+    --save-models artifacts/toxicity_models
 
 step "5/5 backtests"
 echo "$SYMS" | tr ' ' '\n' | xargs -P "$JOBS" -I{} bash -c '
