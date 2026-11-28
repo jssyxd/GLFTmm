@@ -534,10 +534,20 @@ class MarketMaker:
     async def flatten(self, st: SymbolState, why: str) -> None:
         if not st.orders:
             return
-        for side, o in list(st.orders.items()):
-            await self.signer.cancel(o)
-            st.orders.pop(side, None)
-            st.pending_free_at[side] = int(time.time() * 1000) + LATENCY_MS
+        if self.args.simple_requote:
+            await self.signer.cancel_all(st.p.market_id)
+            st.orders.clear()
+        else:
+            for side, o in list(st.orders.items()):
+                try:
+                    await self.signer.cancel(o)
+                except Exception:
+                    log.warning("per-order cancel failed, falling back to cancel_all")
+                    await self.signer.cancel_all(st.p.market_id)
+                    st.orders.clear()
+                    break
+                st.orders.pop(side, None)
+                st.pending_free_at[side] = int(time.time() * 1000) + LATENCY_MS
         st.stats[f"flatten_{why.split('_')[0]}"] += 1
         log.warning("%s flatten: %s", st.p.symbol, why)
 
@@ -677,7 +687,13 @@ def main() -> int:
                 log.warning("account poll failed: %s", e)
                 continue
             for sym, st in states.items():
-                st.inv = snap["positions"].get(st.p.market_id, 0.0)
+                new_inv = snap["positions"].get(st.p.market_id, 0.0)
+                if abs(new_inv - st.inv) > 1e-12:
+                    # the venue exposes no fill tape to a public key: approximate traded
+                    # volume from the 2 s position delta (both fills and partial closes)
+                    st.stats["vol_base"] += abs(new_inv - st.inv)
+                    st.stats["fill_events"] += 1
+                st.inv = new_inv
                 st.equity = snap["equity"]
             mm.live_equity = snap["equity"]
             mm.live_available = snap["available"]
