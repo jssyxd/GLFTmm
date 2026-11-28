@@ -22,7 +22,10 @@ TAG_BLOCK = re.compile(r"<(p|div|li|h[1-6]|pre|td)[^>]*>(.*?)</\1>", re.S | re.I
 TAG_STRIP = re.compile(r"<[^>]+>")
 
 # same masking rules as scripts/export_omp_dialogue.py
-_PRIVATE_KEY = re.compile(r"\b0x[0-9a-fA-F]{128}\b")
+# A 64-hex key (Ethereum-style, what the credential file holds) and a 128-hex key
+# (Lighter-style) must both be masked; the optional second group keeps the
+# \b anchor from matching only the first half of a 128-hex key.
+_PRIVATE_KEY = re.compile(r"\b0x[0-9a-fA-F]{64}(?:[0-9a-fA-F]{64})?\b")
 _HEX64 = re.compile(r"\b(?<!0x)[0-9a-fA-F]{64}\b")
 _ADDR = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
 _BEARER = re.compile(r"(?i)\b(bearer)\s+([A-Za-z0-9._\-]{8,})")
@@ -31,6 +34,13 @@ _ENV_SECRET = re.compile(
     r"(['\"]?)([^\s'\"]{4,})\2")
 _URL_CRED = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)([^/\s:@]+):([^/\s@]+)@")
 _IPV4 = re.compile(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b")
+# account indexes: forbidden in tracked files by the repo rule (README, commit b7542aa).
+# Same forms, same placeholders and same separator restriction as
+# scripts/export_omp_dialogue.py.
+_ACCOUNT_INDEX = re.compile(
+    r"(?i)((?:账户索引|账户|account[\s_]?index|accountindex|account|lh_account|rh_account)"
+    r"[\s\"'=:：#,号\[\]]{0,4}?)(\d{4,9})\b")
+_ACCOUNT_HASH = re.compile(r"(?i)((?:by=index&value=|value=|ro:|index=|\"index\":)\s*)(\d{4,9})\b")
 _EMAIL = re.compile(r"\b([A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]*@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b")
 
 
@@ -48,6 +58,8 @@ def mask(text: str) -> str:
     text = _HEX64.sub(lambda m: _mask(m.group(0)), text)
     text = _IPV4.sub(lambda m: f"{m.group(1)}.*.*.*", text)
     text = _URL_CRED.sub(lambda m: f"{m.group(1)}{m.group(2)}:***@", text)
+    text = _ACCOUNT_INDEX.sub(lambda m: f"{m.group(1)}<RH_ACCOUNT_INDEX>", text)
+    text = _ACCOUNT_HASH.sub(lambda m: f"{m.group(1)}<RH_ACCOUNT_INDEX>", text)
     text = _EMAIL.sub(lambda m: f"{m.group(1)}***@{m.group(2)}", text)
     return text
 

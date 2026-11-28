@@ -23,14 +23,29 @@ import time
 from collections import Counter
 
 # ---------------------------------------------------------------- masking
-_PRIVATE_KEY = re.compile(r"\b0x[0-9a-fA-F]{64}\b")
+# A 64-hex key (Ethereum-style, what the credential file holds) and a 128-hex key
+# (Lighter-style) must both be masked; the optional second group keeps the
+# \b anchor from matching only the first half of a 128-hex key.
+_PRIVATE_KEY = re.compile(r"\b0x[0-9a-fA-F]{64}(?:[0-9a-fA-F]{64})?\b")
 _HEX64 = re.compile(r"\b(?<!0x)[0-9a-fA-F]{64}\b")
+_ADDR = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
 _BEARER = re.compile(r"(?i)\b(bearer)\s+([A-Za-z0-9._\-]{8,})")
 _ENV_SECRET = re.compile(
     r"(?i)(\b[A-Z0-9_]*(?:API[_]?KEY|SECRET|PASSWORD|PASSWD|TOKEN|PRIVATE[_]?KEY|SEED|MNEMONIC)[A-Z0-9_]*\s*[=:]\s*)"
     r"(['\"]?)([^\s'\"]{4,})\2")
 _URL_CRED = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)([^/\s:@]+):([^/\s@]+)@")
 _IPV4 = re.compile(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b")
+# account indexes: the repo rule (README, commit b7542aa) forbids them in any tracked
+# file, and they are per-account identifiers that pin a live trading account.
+# Forms seen in transcripts: "#<idx>", "账户索引号：#<idx>", "账户 #<idx>",
+# "account_index=<idx>", "AccountIndex":<idx>, "LH_ACCOUNT=<idx>", "Account <idx>",
+# "value=<idx>" (Lighter REST), "ro:<idx>:single:<expiry>:<hex>" (auth token).
+# The gap between keyword and digits is restricted to separators, so prose like
+# "account has 100000" is not touched.
+_ACCOUNT_INDEX = re.compile(
+    r"(?i)((?:账户索引|账户|account[\s_]?index|accountindex|account|lh_account|rh_account)"
+    r"[\s\"'=:：#,号\[\]]{0,4}?)(\d{4,9})\b")
+_ACCOUNT_HASH = re.compile(r"(?i)((?:by=index&value=|value=|ro:|index=|\"index\":)\s*)(\d{4,9})\b")
 _IPV6 = re.compile(r"\b([0-9a-fA-F]{1,4}):([0-9a-fA-F]{1,4}:[0-9a-fA-F:]{4,})\b")
 _EMAIL = re.compile(r"\b([A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]*@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b")
 _SSH_CRED = re.compile(
@@ -54,11 +69,14 @@ def mask_secrets(text: str) -> str:
     if not text:
         return text
     text = _PRIVATE_KEY.sub(lambda m: "0x" + _mask_middle(m.group(0)[2:], 4, 4), text)
+    text = _ADDR.sub(lambda m: "0x" + _mask_middle(m.group(0)[2:], 4, 4), text)
     text = _HEX64.sub(lambda m: _mask_middle(m.group(0)), text)
     text = _IPV4.sub(lambda m: f"{m.group(1)}.*.*.*", text)
     text = _IPV6.sub(lambda m: f"{m.group(1)}:" + "*" * 8, text)
     text = _EMAIL.sub(lambda m: f"{m.group(1)}***@{m.group(2)}", text)
     text = _URL_CRED.sub(lambda m: f"{m.group(1)}{_mask_middle(m.group(2), 2, 1)}:{_mask_middle(m.group(3), 1, 1)}@", text)
+    text = _ACCOUNT_INDEX.sub(lambda m: f"{m.group(1)}<RH_ACCOUNT_INDEX>", text)
+    text = _ACCOUNT_HASH.sub(lambda m: f"{m.group(1)}<RH_ACCOUNT_INDEX>", text)
     text = _SSH_CRED.sub(lambda m: f"{m.group(1)}@{m.group(2)[:4] + '***'}", text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} " + _mask_middle(m.group(2), 3, 2), text)
     text = _ENV_SECRET.sub(lambda m: m.group(1) + m.group(2) + _mask_middle(m.group(3), 3, 2) + m.group(2), text)
