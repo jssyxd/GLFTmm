@@ -319,6 +319,8 @@ def main() -> int:
     ap.add_argument("--allow-small", action="store_true")
     ap.add_argument("--out", default="artifacts/toxicity")
     ap.add_argument("--save-models", default="", help="dir for live-ready model files")
+    ap.add_argument("--sessions", default="",
+                    help="keep only these session names, comma list (e.g. WEEKEND,OVERNIGHT,POST)")
     ap.add_argument("--only-open-sessions", action="store_true",
                     help="drop rows in sessions where the venue rule forbids quoting "
                          "(weekend/holiday); a gate trained on them is diluted to noise")
@@ -332,6 +334,12 @@ def main() -> int:
             continue
         bdf, tdf = F.load_recording(a.root, a.venue, sym)
         g, meta = build_events(bdf, tdf, sym, horizons, a.k_bps or None)
+        if a.sessions and not g.empty:
+            want = {x.strip() for x in a.sessions.split(",") if x.strip()}
+            names = np.array([regime_mod.session_of(int(t), sym).name for t in g["ts"]])
+            keep = np.isin(names, list(want))
+            print(f"{sym}: session filter {sorted(want)} kept {int(keep.sum())}/{len(keep)} rows", flush=True)
+            g = g[keep].reset_index(drop=True)
         if a.only_open_sessions and not g.empty:
             allow = np.array([regime_mod.session_of(int(t), sym).allow for t in g["ts"]])
             kept = int(allow.sum())

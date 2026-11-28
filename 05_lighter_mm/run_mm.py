@@ -134,7 +134,8 @@ class SymbolState:
 
     # ---- model ---------------------------------------------------------
     def load_models(self, artifacts: str) -> None:
-        self.tox_dir = os.path.join(artifacts, "toxicity_models")
+        self.tox_dir = (getattr(self, "tox_dir_override", None)
+                        or os.path.join(artifacts, "toxicity_models"))
         # toxicity gate: pick the horizon that actually passed (lift >= 3, within-session
         # AUC >= 0.65, >= 30 out-of-time positives); prefer the shortest such horizon.
         best = None
@@ -463,6 +464,7 @@ def main() -> int:
                     help="min interval between cancel+place on one side (tx budget)")
     ap.add_argument("--max-order-usd", type=float, default=12.0)
     ap.add_argument("--live", action="store_true")
+    ap.add_argument("--tox-models", default="", help="override the toxicity model dir")
     ap.add_argument("--tox-gate-ms", type=int, default=1500,
                     help="block quoting this long after a toxic print (0 = gate off)")
     ap.add_argument("--verbose", action="store_true")
@@ -500,6 +502,7 @@ def main() -> int:
                                min_quote_usd=m.min_quote_amount, min_base=m.min_base_amount)
         bucket = P.vpin_bucket_usd(reg[s].daily_ntl)
         st = SymbolState(p, a.max_order_usd, dry=not a.live, vpin_bucket_usd=bucket)
+        st.tox_dir_override = a.tox_models or None
         st.load_models(a.artifacts)
         log.info("%s: vpin bucket $%.0f (24h ntl $%.0f)", s, bucket, reg[s].daily_ntl)
         states[s] = st
