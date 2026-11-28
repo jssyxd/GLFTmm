@@ -154,7 +154,9 @@ def _features_frame(bdf, tdf, q=None):
     g["obi_top1"] = (bsz - asz) / np.maximum(bsz + asz, EPS)
     g["obi_top5"] = (b5 - a5) / np.maximum(b5 + a5, EPS)
     g["log_depth_ratio5"] = np.log((b5 + 1.0) / (a5 + 1.0))
-    g["since_trade_ms"] = (g["ts"] - np.concatenate([[q[0]], q[:-1]])).astype(float)
+    # gap to the previous print (live q is a single timestamp, so q[:-1] would be empty)
+    prev_t = np.where(tj > 0, tts[np.maximum(tj - 1, 0)], q)
+    g["since_trade_ms"] = (q - prev_t).astype(float)
     gap = np.diff(bts)
     big = np.concatenate([[0], np.cumsum(gap > 300_000)])
     return g, {"bts": bts, "bmid": bmid, "i0": i0, "big": big}
