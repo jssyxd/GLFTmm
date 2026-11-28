@@ -117,10 +117,18 @@ def _features_frame(bdf, tdf, q=None):
     sig_gk_15 = np.sqrt(np.maximum(_rolling_asof(sec_ts, gk, q, 15), 0.0)) * 1e4
     sig_gk_60 = np.sqrt(np.maximum(_rolling_asof(sec_ts, gk, q, 60), 0.0)) * 1e4
 
+    # the trade that defines side/size at each q: the last print at or before it
+    # (for the offline path q == every trade ts, so this is the identity)
+    tts = tdf["ts"].to_numpy()
+    tj = np.searchsorted(tts, q, side="right") - 1
+    has = tj >= 0
+    side_sign = np.where(has & (tdf["side"].to_numpy()[np.maximum(tj, 0)] == "buy"), 1.0, -1.0)
+    side_sign = np.where(has, side_sign, 0.0)
+    log_usd = np.where(has, np.log(np.maximum(tdf["usd"].to_numpy()[np.maximum(tj, 0)], 1.0)), 0.0)
     g = pd.DataFrame({
         "ts": q,
-        "side_sign": np.where(tdf["side"].to_numpy() == "buy", 1.0, -1.0),
-        "log_usd": np.log(np.maximum(tdf["usd"].to_numpy(), 1.0)),
+        "side_sign": side_sign,
+        "log_usd": log_usd,
         "ofi_1s": F._ofi(tdf, q, 1_000),
         "ofi_5s": F._ofi(tdf, q, 5_000),
         "ofi_30s": F._ofi(tdf, q, 30_000),
