@@ -150,11 +150,19 @@ uv run --with websockets python 05_lighter_mm/latency_probe.py --mode net --roun
 # 8) 滚动训练（按录制段切 fold，purge = 标签视界）→ params/ml_params.json
 uv run --with pandas --with numpy python 05_lighter_mm/walkforward.py \
     --venue rh --symbols all --train-min 20 --test-min 5
+# 8b) 分市场状态训练：PRE / RTH / POST / OFF 各一个模型（美国时钟，对 24/7 标的同样适用）
+uv run --with pandas --with numpy python 05_lighter_mm/walkforward.py \
+    --venue rh --symbols all --bucket each
 
-# 9) NautilusTrader 回测：post_only / maker / taker × rth / off
+# 9) NautilusTrader 回测：post_only / maker / taker × rth / pre / post / off（US 时钟分桶）
 uv run --with nautilus_trader --with pandas --with pyarrow python 05_lighter_mm/nt_backtest.py \
     --symbols INTC,USO --modes post_only,maker,taker --sessions rth,off
 python 05_lighter_mm/nt_backtest.py --self-test          # 下单/撤单/成交语义自检
+
+# 9a) 分状态回测（每桶独立，PRE/POST 需要先补样本）
+uv run --with nautilus_trader --with pandas --with pyarrow python 05_lighter_mm/nt_backtest.py \
+    --symbols USO,INTC,XAG,NVDA,SPY,QQQ --modes post_only --sessions rth,off \
+    --out data/nt_results_buckets
 
 # 9b) 滚动回测：只交易 walkforward.py 每个 fold 的样本外窗口
 uv run --with nautilus_trader python 05_lighter_mm/nt_backtest.py \

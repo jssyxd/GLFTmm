@@ -37,6 +37,10 @@ Execution modes:
   taker      MARKET IOC on a cadence, alternating sides. Not a strategy: the cost baseline
              (spread + 300 ms taker delay) that the maker modes have to beat.
 
+Sessions: `--sessions` accepts rth / pre / post / off / all. The bucket is the US equity
+clock applied to every underlying (`regime.bucket_of`), so a 24/7 token is still sliced by
+the information environment instead of being treated as one bucket.
+
 Usage:
   uv run --with nautilus_trader --with pandas --with pyarrow python 05_lighter_mm/nt_backtest.py \
       --symbols INTC,USO --modes post_only,maker,taker --sessions rth,off
@@ -542,11 +546,10 @@ def run_one(a, symbol: str, mode: str, session: str, profile: str,
     if not books:
         return {"symbol": symbol, "mode": mode, "session": session, "error": "no books"}
     if session != "all":
-        if R.is_equity(p.symbol):
-            books = [b for b in books
-                     if (R.session_of(b["ts"], p.symbol).name == "RTH") == (session == "rth")]
-        else:
-            session = "all"      # 24/7 markets have no RTH to slice
+        # US-clock bucket applied to every underlying (PRE/RTH/POST/OFF), so a 24/7 token
+        # is sliced by the information environment rather than skipped.
+        bucket = session.upper()
+        books = [b for b in books if R.bucket_of(b["ts"]) == bucket]
     if len(books) < 50:
         return {"symbol": symbol, "mode": mode, "session": session,
                 "error": "too few books after session filter"}
@@ -826,7 +829,7 @@ def main() -> int:
     ap.add_argument("--symbols", default="")
     ap.add_argument("--mode", default="post_only", choices=["post_only", "maker", "taker"])
     ap.add_argument("--modes", default="")
-    ap.add_argument("--session", default="all", choices=["rth", "off", "all"])
+    ap.add_argument("--session", default="all", choices=["rth", "off", "pre", "post", "all"])
     ap.add_argument("--sessions", default="")
     ap.add_argument("--latency-profile", default=P.profile_of("rh"), choices=sorted(LATENCY_PROFILES))
     ap.add_argument("--insert-ms", type=float, default=None)

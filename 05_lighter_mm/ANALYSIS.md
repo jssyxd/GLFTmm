@@ -576,6 +576,46 @@ QQQ 4 个有成交的 fold 里 3 个为负；INTC/NVDA 各有 2 个 fold 一笔�
 
 ---
 
+### 12.3 分市场状态（bucket）：PRE / RTH / POST / OFF
+
+`walkforward.py --bucket each` 先用美国股票时钟把每个标的分成四个市场状态
+（`regime.bucket_of`，对 24/7 标的同样适用——币的盘口不休市，但信息环境按美股日历走），
+再在每个状态内部独立做 20/5 分钟滚动训练。阈值只看训练尾，指标只看样本外 fold；
+`usable` 要求 ≥75% 的 fold 同时满足 precision≥0.45、cut≤0.35、AUC≥0.55。
+
+当前数据只有 RTH 45 分钟 + 假日 60 分钟，所以 **PRE/POST 两个桶是空的（0 行）**——
+这是采样缺口，不是代码问题；补样本的窗口见 §14-8。
+
+| 标的 | bucket | 行数 | fold | up AUC | up P | up 过线率 | up usable | dn AUC | dn P | dn 过线率 | dn usable |
+|---|---|---:|---:|---:|---:|---:|---|---:|---:|---:|---|
+| rh:USO | RTH | 10,423 | 4 | 0.501 | 0.089 | 0.00 | n | 0.645 | 0.193 | 0.00 | n |
+| rh:USO | OFF | 6,308 | 2 | 0.374 | 0.018 | 0.00 | n | 0.327 | 0.000 | 0.00 | n |
+| rh:INTC | RTH | 40,013 | 4 | 0.576 | 0.415 | 0.25 | n | 0.630 | 0.247 | 0.00 | n |
+| rh:INTC | OFF | 25,294 | 2 | 0.666 | 0.330 | 0.50 | n | 0.489 | 0.097 | 0.00 | n |
+| rh:XAG | RTH | 44,433 | 4 | 0.552 | 0.321 | 0.00 | n | 0.570 | 0.539 | 0.50 | n |
+| rh:XAG | OFF | 45,111 | 2 | 0.593 | 0.157 | 0.00 | n | 0.511 | 0.109 | 0.00 | n |
+| rh:NVDA | RTH | 45,391 | 4 | 0.526 | 0.529 | 0.00 | n | 0.487 | 0.374 | 0.00 | n |
+| rh:NVDA | OFF | 39,036 | 2 | 0.568 | 0.249 | 0.00 | n | 0.516 | 0.195 | 0.00 | n |
+| rh:SPY | RTH | 46,658 | 4 | 0.617 | 0.145 | 0.00 | n | 0.564 | 0.108 | 0.00 | n |
+| rh:SPY | OFF | 36,453 | 2 | — | — | — | n | — | — | — | n |
+| rh:QQQ | RTH | 48,711 | 4 | 0.544 | 0.287 | 0.00 | n | 0.592 | 0.261 | 0.00 | n |
+| rh:QQQ | OFF | 41,470 | 2 | 0.686 | 0.213 | 0.00 | n | 0.353 | 0.008 | 0.00 | n |
+
+读法：
+
+- **12 个有样本的"标的×状态"组合全部 `usable=false`**。最接近可用的是 INTC RTH `y_down`
+  （AUC 0.63 / P 0.247）、USO RTH `y_down`（0.645 / 0.193）、XAG RTH `y_down`（0.57 / 0.539，
+  2/4 fold 过线）与 QQQ OFF `y_up`（0.686 / 0.213），但过线率最高只有 50%，离 75% 很远。
+- 阈值在 fold 间剧烈漂移（cut 0.02–0.98），说明模型在学**某一段的基率**，而不是稳定的状态特征；
+  这正是分状态样本量不足的表现（RTH 只有 4 个 fold，OFF 只有 2 个，且 OFF 只覆盖一个假日小时）。
+- OFF 的结论**不能外推到工作日隔夜/周末**：当前 OFF 桶里只有一个感恩节夜间连续段。
+- 分桶后的 AUC 与 §4.3（不分桶、按事件采样）同量级，说明"桶"本身不是信号来源；
+  要把 AUC 稳定抬到 0.7 以上，需要的是更长的录制，而不是更细的切分。
+
+结果落盘：`data/walkforward/{pre,rth,post,off}/<venue>_<sym>.json`、
+`data/walkforward/buckets_summary.md`、`params/ml_params.json`（键带 `:<bucket>` 后缀）。
+把 fold 交给 NautilusTrader 单跑时：`nt_backtest.py --walk-forward --wf-dir data/walkforward/rth`。
+
 ## 13. 横截面 EV：哪些标的值得录、为什么（`mm_ev.py`）
 
 我们没有逐笔数据的市场只能"预计"，不能"回测"。所以这一节给的是**带算术的待验证清单**，
@@ -634,7 +674,7 @@ $$\text{EV}_{\text{bps}} = g\cdot\text{half\_floor} - k\cdot\sigma_{1s}\sqrt{5}$
 
 ## 14. 待办（按价值排序）
 
-1. 录制跑满 14 天/标的（当前 6 个标的各约 45 分钟 RTH + 9 分钟感恩节夜），再重训；
+1. 录制跑满 14 天/标的（当前 6 个标的各约 45 分钟 RTH + 60 分钟感恩节夜），再重训；
    期间的模型一律标记为 smoke。
    每次录制后先跑 `python 05_lighter_mm/book_replay.py --root data/raw --venue rh`，
    `crossed`/`dropped` 不为 0 就说明中间断了；断了要重录，不要拿半截数据训练。
@@ -651,6 +691,20 @@ $$\text{EV}_{\text{bps}} = g\cdot\text{half\_floor} - k\cdot\sigma_{1s}\sqrt{5}$
    见 §2），RH Standard 账户在两套 Lighter 上的做市假设在已观测的所有时段都不成立。剩下的
    方向只有：(a) Premium 账户（撤改 0 ms，地板退回自然点差）先做一次同样的分时段测量；
    (b) 主网点差最宽那批薄盘小币（深度只有几百美元，需先看 queue/滑点）。
-8. 仍缺的时段样本：`PRE`（04:00–09:30 ET）、`POST`（16:00–20:00 ET）、`WEEKEND`、
-   工作日 `OVERNIGHT`。录制 60 分钟后 `regime_report.py` 直接给结果，不需要重训模型；
-   这些样本只影响"哪个时段可报价"的判定，不影响 §3.2 的结论方向。
+8. ~~仍缺 PRE/POST/WEEKEND 样本~~ 已排期：`--bucket each` 里 PRE/POST 行数为 0，必须补。
+   窗口按 UTC 给出（当前是 EST，ET=UTC−5），标的沿用 USO,INTC,XAG,NVDA,SPY,QQQ：
+   - **PRE**：2026-11-27 08:45 UTC 启动，`--minutes 350`（到 14:35 UTC），覆盖完整 PRE
+     （09:00–14:30 UTC）与开盘 5 分钟；当天是提前收市日（13:00 ET）。
+   - **POST**：2026-11-27 17:45 UTC 启动，`--minutes 450`（到次日 01:15 UTC），覆盖 13:00 ET
+     提前收盘、POST（18:00–01:00 UTC）与收盘后半小时。
+   - **WEEKEND**：2026-11-28 12:00 UTC 启动，`--minutes 840`（12 小时代表性样本，避免 56 小时
+     全录带来的 2–4 GB 体积），覆盖周六全天无外部锚点的状态。
+   调度（把 `<repo>` 换成实际路径，`date -u` 计算等待秒数）：
+   ```bash
+   nohup bash -c 'sleep $(( $(date -u -d "2026-11-27 08:45" +%s) - $(date -u +%s) )); \
+     cd <repo> && uv run --quiet --with websockets python 05_lighter_mm/recorder.py \
+       --venue rh --symbols USO,INTC,XAG,NVDA,SPY,QQQ --minutes 350' > /tmp/rec_pre.log 2>&1 &
+   ```
+   每次录完必须先跑 `book_replay.py`（`crossed`/`dropped` 必须为 0）再
+   `regime_report.py`；确认新桶有 ≥5 分钟样本后再 `walkforward.py --bucket each` 重训。
+   不要拿 1–2 分钟的 PRE 样本下结论（`--min-minutes 5` 默认已拦）。

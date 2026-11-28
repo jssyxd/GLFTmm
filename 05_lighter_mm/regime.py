@@ -6,7 +6,7 @@ regimes share one order book:
 
   RTH       09:30-16:00 ET, Mon-Fri, non-holiday   -> external anchor is live; the
             chain book tracks the lit market; adverse selection is highest (arb
-            bots vs your 300 ms cancel), spread is tightest.
+            bots vs your sub-second cancel), spread is tightest.
   PRE/POST  04:00-09:30 / 16:00-20:00 ET           -> thinner anchor, gap risk at
             the 09:30 open and the 16:00 close.
   OVERNIGHT 20:00-04:00 ET + weekends + holidays   -> no external anchor at all;
@@ -115,6 +115,27 @@ def session_of(ts_ms: int, symbol: str) -> Session:
     # 20:00-04:00 next weekday morning
     to_open = (28 * 60 - mins) if mins >= 20 * 60 else (4 * 60 - mins)
     return Session("OVERNIGHT", 2.2, 0.5, True, to_open)
+
+
+# ---------------------------------------------------------------- bucketing
+# "Market state" is the US equity clock applied to *every* underlying.  For a 24/7
+# token (XAG, BTC) the venue never closes, but the information environment still
+# follows the US calendar, so the same four buckets are what a per-state model has to
+# be trained and evaluated on.  PRE/POST are the bookend windows, OFF is everything
+# else (overnight, weekend, holiday).
+BUCKETS = ("PRE", "RTH", "POST", "OFF")
+_BUCKET_OF_SESSION = {"PRE": "PRE", "RTH": "RTH", "POST": "POST",
+                      "OVERNIGHT": "OFF", "WEEKEND": "OFF", "HOLIDAY": "OFF",
+                      "CONT_24_7": "OFF"}
+
+
+def bucket_of(ts_ms: int) -> str:
+    """PRE / RTH / POST / OFF on the US equity clock, independent of the symbol."""
+    return _BUCKET_OF_SESSION[session_of(int(ts_ms), "SPY").name]
+
+
+def bucket_rows(ts_values) -> list[str]:
+    return [bucket_of(t) for t in ts_values]
 
 
 def session_label_for_features(ts_ms: int, symbol: str) -> str:

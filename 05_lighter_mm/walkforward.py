@@ -17,12 +17,22 @@ Fold construction (time only, no shuffling):
 * metrics are reported per session (RTH / OFF) because a gate that only works outside
   US hours is a different product.
 
+* metric rows are also split by US session, but the primary output can be bucketed:
+  `--bucket each` trains and evaluates a separate rolling model per market state
+  (`PRE` / `RTH` / `POST` / `OFF`, the last one = overnight + weekend + holiday).
+  The bucket is the US equity clock applied to every underlying (`regime.bucket_of`),
+  because a 24/7 token still lives inside the US information environment.
+
 Outputs `data/walkforward/<venue>_<symbol>.json` (folds + chosen parameters) and
 `params/ml_params.json` (what `run_mm` should load), plus `data/walkforward/summary.md`.
+With `--bucket each` the fold files go to `data/walkforward/<bucket>/` (so
+`nt_backtest.py --walk-forward --wf-dir data/walkforward/off` works unchanged), the
+params keys gain a `:<bucket>` suffix, and the summary is `buckets_summary.md`.
 
 Usage:
   uv run --with pandas --with numpy python 05_lighter_mm/walkforward.py \
       --venue rh --symbols all --train-min 20 --test-min 5
+  ... --bucket each          # one model per market state
 """
 
 from __future__ import annotations
@@ -246,6 +256,11 @@ def main() -> int:
     ap.add_argument("--horizon-s", type=float, default=5.0)
     ap.add_argument("--k-bps", type=float, default=0.0)
     ap.add_argument("--min-folds", type=int, default=2)
+    ap.add_argument("--bucket", default="all",
+                    help="all | each | pre | rth | post | off - train per market state "
+                         "(US equity clock, see regime.bucket_of)")
+    ap.add_argument("--min-bucket-rows", type=int, default=300,
+                    help="skip a bucket with fewer feature rows than this")
     ap.add_argument("--gap-min", type=float, default=5.0,
                     help="a hole longer than this splits the recording into separate segments")
     ap.add_argument("--anchored", action="store_true")
@@ -261,61 +276,93 @@ def main() -> int:
         syms = [s.strip() for s in a.symbols.split(",") if s.strip()]
 
     os.makedirs(a.out, exist_ok=True)
+    if a.bucket == "each":
+        buckets: list[str | None] = list(R.BUCKETS)
+    elif a.bucket in ("all", ""):
+        buckets = [None]
+    else:
+        name = a.bucket.upper()
+        if name not in R.BUCKETS:
+            print(f"[wf] unknown bucket {a.bucket!r}; choose all|each|{'|'.join(x.lower() for x in R.BUCKETS)}")
+            return 2
+        buckets = [name]
+    summary_name = ("summary.md" if buckets == [None]
+                    else "buckets_summary.md" if len(buckets) > 1
+                    else f"{buckets[0].lower()}_summary.md")
+
     ml_params, summary = {}, []
     for sym in syms:
         df = F.load_dataset(a.root, a.venue, sym, horizon_s=a.horizon_s, k_bps=a.k_bps)
         if df.empty:
             print(f"[wf] {sym}: no data")
             continue
-        res = walk_forward(df, sym, a.venue, a)
-        res["k_bps"] = float(df.attrs.get("k_bps", a.k_bps))
-        path = os.path.join(a.out, f"{a.venue}_{sym.replace('/', '_')}.json")
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(res, fh, indent=1, default=float)
-        key = f"{a.venue}:{sym}"
-        evaluated = len({m for t in ("y_up", "y_down")
-                         for m in range(len(res["folds"]))
-                         if res["folds"][m].get(t, {}).get("auc") is not None})
-        ml_params[key] = {"k_bps": res["k_bps"], "horizon_s": a.horizon_s,
-                          "span_h": res["span_h"], "coverage_h": res.get("coverage_h"),
-                          "folds": evaluated,
-                          "params": res["params"]}
-        summary.append(res)
-        if res["skipped"]:
-            print(f"[wf] {sym:10s} rows={res['rows']:6d} {res['skipped']}")
-        else:
-            u = res["params"]["y_up"]
-            d = res["params"]["y_down"]
-            print(f"[wf] {sym:10s} rows={res['rows']:6d} folds={len(res['folds'])} "
-                  f"up auc={u.get('median_auc')} P={u.get('median_precision')} usable={u.get('usable')} | "
-                  f"dn auc={d.get('median_auc')} P={d.get('median_precision')} usable={d.get('usable')}")
+        k_bps = float(df.attrs.get("k_bps", a.k_bps))
+        for bucket in buckets:
+            label = bucket or "all"
+            sub = df
+            if bucket is not None:
+                mask = np.array([R.bucket_of(t) == bucket for t in df["ts"].to_numpy()], dtype=bool)
+                sub = df[mask].reset_index(drop=True)
+            if len(sub) < a.min_bucket_rows:
+                res = {"symbol": f"{a.venue}:{sym}", "rows": int(len(sub)), "bucket": label,
+                       "skipped": f"only {len(sub)} rows in bucket {label} "
+                                  f"(min {a.min_bucket_rows})"}
+            else:
+                res = walk_forward(sub, sym, a.venue, a)
+                res["bucket"] = label
+                res["k_bps"] = k_bps
+            tag = "" if bucket is None else bucket.lower()
+            out_dir = a.out if bucket is None else os.path.join(a.out, tag)
+            os.makedirs(out_dir, exist_ok=True)
+            path = os.path.join(out_dir, f"{a.venue}_{sym.replace('/', '_')}.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(res, fh, indent=1, default=float)
+            key = f"{a.venue}:{sym}" + ("" if bucket is None else f":{tag}")
+            evaluated = len({m for t in ("y_up", "y_down")
+                             for m in range(len(res.get("folds", ())))
+                             if res["folds"][m].get(t, {}).get("auc") is not None})
+            ml_params[key] = {"bucket": label, "k_bps": k_bps, "horizon_s": a.horizon_s,
+                              "span_h": res.get("span_h"),
+                              "coverage_h": res.get("coverage_h"),
+                              "folds": evaluated,
+                              "rows": res.get("rows"),
+                              "params": res.get("params", {})}
+            summary.append(res)
+            if res.get("skipped"):
+                print(f"[wf] {sym:10s} {label:4s} rows={res['rows']:6d} {res['skipped']}")
+            else:
+                u = res["params"]["y_up"]
+                d = res["params"]["y_down"]
+                print(f"[wf] {sym:10s} {label:4s} rows={res['rows']:6d} folds={len(res['folds'])} "
+                      f"up auc={u.get('median_auc')} P={u.get('median_precision')} usable={u.get('usable')} | "
+                      f"dn auc={d.get('median_auc')} P={d.get('median_precision')} usable={d.get('usable')}")
 
     with open(a.params_out, "w", encoding="utf-8") as fh:
         json.dump({"meta": {"generated": "walkforward.py", "train_min": a.train_min,
                             "test_min": a.test_min, "purge_min": a.purge_min,
-                            "horizon_s": a.horizon_s},
+                            "horizon_s": a.horizon_s, "buckets": [b or "all" for b in buckets]},
                    "markets": ml_params}, fh, indent=1, default=float)
 
     lines = ["# Rolling (walk-forward) training summary", "",
              f"train {a.train_min} min / test {a.test_min} min / purge {a.purge_min:.2f} min, "
              f"threshold picked on the train tail, metrics on the test fold.", "",
-             "| symbol | rows | coverage h | folds | up auc | up P | up cut | up pass | up usable | dn auc | dn P | dn cut | dn pass | dn usable |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---|"]
+             "| symbol | bucket | rows | coverage h | folds | up auc | up P | up cut | up pass | up usable | dn auc | dn P | dn cut | dn pass | dn usable |",
+             "|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---|"]
     for r in summary:
-        if r["skipped"]:
-            lines.append(f"| {r['symbol']} | {r['rows']} | {r.get('coverage_h')} | 0 | — | — | — | — | — | — | — | — | — | — |")
+        if r.get("skipped"):
+            lines.append(f"| {r['symbol']} | {r.get('bucket', 'all')} | {r['rows']} | — | 0 | — | — | — | — | — | — | — | — | — | — |")
             continue
         u, d = r["params"]["y_up"], r["params"]["y_down"]
         nf = len({m for t in ("y_up", "y_down") for m in range(len(r["folds"]))
                   if r["folds"][m].get(t, {}).get("auc") is not None})
-        lines.append(f"| {r['symbol']} | {r['rows']} | {r.get('coverage_h')} | {nf} | "
+        lines.append(f"| {r['symbol']} | {r.get('bucket', 'all')} | {r['rows']} | {r.get('coverage_h')} | {nf} | "
                      f"{u.get('median_auc')} | {u.get('median_precision')} | {u.get('median_cut_rate')} | "
                      f"{u.get('fold_pass_rate')} | {u.get('usable')} | "
                      f"{d.get('median_auc')} | {d.get('median_precision')} | {d.get('median_cut_rate')} | "
                      f"{d.get('fold_pass_rate')} | {d.get('usable')} |")
-    with open(os.path.join(a.out, "summary.md"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(a.out, summary_name), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
-    print(f"[wf] wrote {a.out}/ and {a.params_out} ({len(ml_params)} symbols)")
+    print(f"[wf] wrote {a.out}/ ({summary_name}) and {a.params_out} ({len(ml_params)} entries)")
     return 0
 
 

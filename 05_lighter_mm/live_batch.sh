@@ -10,7 +10,7 @@ START=$(date +%s)
 # ---- BOT in parallel -------------------------------------------------------
 (
   set -a; . /root/.lighter-mainnet.env; set +a
-  uv run --quiet --with websockets --with numpy python 05_lighter_mm/run_mm.py \
+  uv run --quiet --with websockets --with numpy --with lighter-sdk python 05_lighter_mm/run_mm.py \
     --venue mainnet --symbols BOT --minutes 30 --live \
     --max-order-usd 10.5 --q-max-usd 10.5 --max-loss-usd 3 --simple-requote \
     --inside-ticks 1 --no-tox --warmup /opt/lighter-mm/warmup \

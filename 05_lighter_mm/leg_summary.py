@@ -35,8 +35,8 @@ def main() -> int:
     ap.add_argument("--dir", default="data/live")
     ap.add_argument("--rh-rest", default="https://api.rh.lighter.xyz")
     ap.add_argument("--mainnet-rest", default="https://mainnet.zklighter.elliot.ai")
-    ap.add_argument("--rh-account", type=int, default=<RH_ACCOUNT_INDEX>)
-    ap.add_argument("--mainnet-account", type=int, default=<MAINNET_ACCOUNT_INDEX>)
+    ap.add_argument("--rh-account", type=int, default=int(os.environ.get("RH_ACCOUNT_INDEX", "0")))
+    ap.add_argument("--mainnet-account", type=int, default=int(os.environ.get("MAINNET_ACCOUNT_INDEX", "0")))
     a = ap.parse_args()
 
     legs = []
