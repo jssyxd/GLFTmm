@@ -107,8 +107,10 @@ class SymbolState:
                  vpin_bucket_usd: float = P.VPIN_BUCKET_MIN_USD):
         self.p = p
         self.dry = dry
-        self.books: deque = deque(maxlen=400)
-        self.trades: deque = deque(maxlen=2000)
+        # >=60 s of merged books is what the 30/60 s gate windows need; 400 books was
+        # only ~47 s on QQQ and made the windows truncate (features drifted, p inflated)
+        self.books: deque = deque(maxlen=2000)
+        self.trades: deque = deque(maxlen=5000)
         self.inv = 0.0                       # base units
         self.cash = 0.0
         self.orders: dict[str, Order] = {}   # side -> order
