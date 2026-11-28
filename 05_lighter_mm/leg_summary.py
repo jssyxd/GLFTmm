@@ -12,6 +12,7 @@ import json
 import os
 import re
 import urllib.request
+from datetime import datetime
 
 EQ = re.compile(r"live equity start ([\d.]+) USDC")
 PNL = re.compile(r"\[pnl\] (\S+)\s+inv=([+-][\d.]+).*?cut=([\d.]+)%.*?tox=(\d+)/(\d+).*?stats=(\{.*\})")
@@ -55,7 +56,16 @@ def main() -> int:
                 stats = json.loads(pnl[-1][5])
             except Exception:
                 stats = {}
+        stamps = re.findall(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", text, re.M)
+        hours = 10 / 60
+        if len(stamps) >= 2:
+            try:
+                hours = (datetime.strptime(stamps[-1], "%Y-%m-%d %H:%M:%S")
+                         - datetime.strptime(stamps[0], "%Y-%m-%d %H:%M:%S")).total_seconds() / 3600
+            except ValueError:
+                pass
         legs.append({
+            "hours": hours,
             "file": name,
             "venue": name.split("_")[0],
             "symbol": name.split("_")[1],
@@ -78,9 +88,9 @@ def main() -> int:
         leg["end_equity"] = nxt["start_equity"] if nxt else (rh_eq if leg["venue"] == "rh" else mn_eq)
         leg["pnl"] = (leg["end_equity"] or 0) - leg["start_equity"]
         vol_usd = leg["vol_base"] * leg["last_mid"]
-        hours = 10 / 60  # MIN_PER_LEG default
+        leg["hours"] = leg.get("hours") or (10 / 60)
         leg["vol_usd"] = vol_usd
-        leg["turnover_per_h"] = vol_usd / hours
+        leg["turnover_per_h"] = vol_usd / max(leg["hours"], 1e-6)
         leg["x_principal"] = leg["turnover_per_h"] / leg["start_equity"] if leg["start_equity"] else None
 
     print(f"{'leg':28s} {'start':>8s} {'end':>8s} {'pnl':>8s} {'fills':>5s} {'vol$':>9s} "

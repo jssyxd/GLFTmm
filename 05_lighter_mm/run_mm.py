@@ -37,8 +37,7 @@ from collections import Counter, deque
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import features as F
-import toxicity as TX  # noqa: E402
+import features as F  # noqa: E402
 import gbdt  # noqa: E402
 import params as P  # noqa: E402
 import regime as R  # noqa: E402
@@ -140,6 +139,11 @@ class SymbolState:
     def load_models(self, artifacts: str) -> None:
         self.tox_dir = (getattr(self, "tox_dir_override", None)
                         or os.path.join(artifacts, "toxicity_models"))
+        if getattr(self, "no_tox", False):
+            log.info("%s: toxicity gate disabled (--no-tox)", self.p.symbol)
+            if self.models:
+                log.info("%s: loaded %d model(s) thresholds=%s", self.p.symbol, len(self.models), self.thresholds)
+            return
         # toxicity gate: pick the horizon that actually passed (lift >= 3, within-session
         # AUC >= 0.65, >= 30 out-of-time positives); prefer the shortest such horizon.
         best = None
@@ -340,6 +344,7 @@ class MarketMaker:
         self.tox_check(st, tr)
 
     def tox_check(self, st: SymbolState, tr: dict) -> None:
+        from toxicity import FEATURES as TOX_FEATURES, live_row
         """H=1 s adverse-markout gate: a toxic print blocks quoting for --tox-gate-ms.
 
         The model was trained on trade events (features as of the print), so it is
@@ -355,11 +360,11 @@ class MarketMaker:
         if len(st.books) < 200 or (st.books[-1]["ts"] - st.books[0]["ts"]) < 60_000:
             st.stats["tox_warmup_skips"] += 1
             return
-        row = TX.live_row(list(st.books), list(st.trades), st.p.symbol, now_ms)
+        row = live_row(list(st.books), list(st.trades), st.p.symbol, now_ms)
         if row is None:
             return
         try:
-            p = float(st.tox_model.predict_proba([[row.get(k, 0.0) for k in TX.FEATURES]])[0])
+            p = float(st.tox_model.predict_proba([[row.get(k, 0.0) for k in TOX_FEATURES]])[0])
         except Exception:
             st.stats["tox_errors"] += 1
             return
@@ -618,6 +623,7 @@ def main() -> int:
                     help="live kill switch: stop and cancel when equity drops by this much")
     ap.add_argument("--tox-debug", type=int, default=0,
                     help="dump the first N gate evaluations (features + p) to data/run")
+    ap.add_argument("--no-tox", action="store_true", help="disable the toxicity gate (and its imports)")
     ap.add_argument("--tox-gate-ms", type=int, default=1500,
                     help="block quoting this long after a toxic print (0 = gate off)")
     ap.add_argument("--verbose", action="store_true")
@@ -658,6 +664,7 @@ def main() -> int:
         if a.q_max_usd:
             p.q_max_usd = a.q_max_usd
         st.tox_dir_override = a.tox_models or None
+        st.no_tox = a.no_tox
         st.load_models(a.artifacts)
         log.info("%s: vpin bucket $%.0f (24h ntl $%.0f)", s, bucket, reg[s].daily_ntl)
         states[s] = st
@@ -728,9 +735,8 @@ def main() -> int:
     start_eq = None
     async def run() -> None:
         nonlocal signer
-        if a.live:
-            signer = build_signer(a.venue, VENUES[a.venue]["rest"], True)
-            mm.signer = signer
+        signer = build_signer(a.venue, VENUES[a.venue]["rest"], a.live)
+        mm.signer = signer
         task = asyncio.create_task(
             stream(a.venue, by_id.keys(), mm.on_book, mm.on_trade, stop_after_s=a.minutes * 60))
         acct = (asyncio.create_task(account_loop())
