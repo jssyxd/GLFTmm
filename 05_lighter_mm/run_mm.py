@@ -319,6 +319,12 @@ class MarketMaker:
         if st.tox_model is None or not self.args.tox_gate_ms:
             return
         now_ms = int(tr.get("ts_ms") or time.time() * 1000)
+        # warm-up guard: the 30/60 s windows need >=60 s of merged books.  On a short or
+        # freshly re-synced buffer the same print yields p ~10x higher (observed 0.074 vs
+        # 0.007 at one timestamp), i.e. a false trigger; skip until the buffer is warm.
+        if len(st.books) < 200 or (st.books[-1]["ts"] - st.books[0]["ts"]) < 60_000:
+            st.stats["tox_warmup_skips"] += 1
+            return
         row = TX.live_row(list(st.books), list(st.trades), st.p.symbol, now_ms)
         if row is None:
             return
@@ -328,6 +334,18 @@ class MarketMaker:
             st.stats["tox_errors"] += 1
             return
         st.stats["tox_checks"] += 1
+        if self.args.tox_debug and st.stats["tox_checks"] <= self.args.tox_debug:
+            try:
+                with open(os.path.join("data", "run", f"tox_debug_{st.p.venue}.jsonl"), "a") as fh:
+                    fh.write(json.dumps({"ts": now_ms, "symbol": st.p.symbol, "p": p,
+                                         "thr": st.tox_thr, "row": row,
+                                         "n_books": len(st.books), "n_trades": len(st.trades),
+                                         "last_book_ts": st.books[-1]["ts"] if st.books else 0,
+                                         "first_book_ts": st.books[0]["ts"] if st.books else 0,
+                                         "book_span_ms": (st.books[-1]["ts"] - st.books[0]["ts"]) if len(st.books) > 1 else 0,
+                                         "books_in_30s": sum(1 for b in st.books if b["ts"] > now_ms - 30000)}) + "\n")
+            except Exception:
+                pass
         if p >= st.tox_thr:
             wall = int(time.time() * 1000)
             prev = st.tox_until_ms
@@ -465,6 +483,8 @@ def main() -> int:
     ap.add_argument("--max-order-usd", type=float, default=12.0)
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--tox-models", default="", help="override the toxicity model dir")
+    ap.add_argument("--tox-debug", type=int, default=0,
+                    help="dump the first N gate evaluations (features + p) to data/run")
     ap.add_argument("--tox-gate-ms", type=int, default=1500,
                     help="block quoting this long after a toxic print (0 = gate off)")
     ap.add_argument("--verbose", action="store_true")
