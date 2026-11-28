@@ -569,7 +569,9 @@ def load_warmup(states: dict[str, SymbolState], warmup_dir: str, venue: str,
             log.warning("%s: no warmup file %s", sym, path)
             continue
         books = trades = 0
-        cutoff = None
+        # relative to NOW, not to the end of the file: a warm-up recorded an hour ago would
+        # seed books that are stale by an hour and the 30/60 s windows would be empty
+        cutoff = int(time.time() * 1000) - int(seconds * 1000)
         with open(path, encoding="utf-8") as fh:
             for line in fh:
                 try:
@@ -577,8 +579,6 @@ def load_warmup(states: dict[str, SymbolState], warmup_dir: str, venue: str,
                 except ValueError:
                     continue
                 ts = int(r["ts"])
-                if cutoff is None:
-                    cutoff = ts - int(seconds * 1000)
                 if ts < cutoff:
                     continue
                 if r.get("k") == "b":
