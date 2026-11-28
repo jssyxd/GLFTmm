@@ -249,7 +249,7 @@ def load(path: str) -> dict[str, SymbolParams]:
 def quote_pair(p: SymbolParams, mid: float, inv_usd: float, sigma_1s_bps: float,
                p_up: float, p_down: float, session_mult: float = 1.0,
                best_bid: float = 0.0, best_ask: float = 0.0,
-               maker_fee_bps: float = 0.0) -> dict:
+               maker_fee_bps: float = 0.0, inside_ticks: int = 1) -> dict:
     """Post-only quote pair. Returns prices, sizes and the binding constraint."""
     half, dbg = half_spread_bps(p, mid, inv_usd / max(p.q_max_usd, 1e-9), sigma_1s_bps,
                                 p_up, p_down, session_mult, maker_fee_bps)
@@ -261,6 +261,12 @@ def quote_pair(p: SymbolParams, mid: float, inv_usd: float, sigma_1s_bps: float,
     if best_bid and best_ask:
         bid_px = min(bid_px, best_bid)
         ask_px = max(ask_px, best_ask)
+        # price improvement: join the FRONT of the queue instead of the back.  Sitting at
+        # the touch behind the existing size is why the first live round produced zero
+        # fills with 346 prints in 11 minutes.
+        if inside_ticks:
+            bid_px = min(bid_px + inside_ticks * p.tick, best_ask - p.tick)
+            ask_px = max(ask_px - inside_ticks * p.tick, best_bid + p.tick)
     bid_px = p.round_price(bid_px, "bid")
     ask_px = p.round_price(ask_px, "ask")
     if bid_px >= ask_px:

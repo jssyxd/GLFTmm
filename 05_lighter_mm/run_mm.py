@@ -293,7 +293,8 @@ def fetch_account(rest_base: str, account_index: int) -> dict:
         if abs(sz) > 0:
             pos[int(p_["market_id"])] = sz
     return {"equity": float(acc.get("collateral") or 0.0), "positions": pos,
-            "available": float(acc.get("available_balance") or 0.0)}
+            "available": float(acc.get("available_balance") or 0.0),
+            "orders": int(acc.get("pending_order_count") or 0)}
 
 
 class MarketMaker:
@@ -308,6 +309,7 @@ class MarketMaker:
         self.killed = False
         self.live_equity = 0.0
         self.live_available = 0.0
+        self.live_orders = 0
         self._dirty_markets: set[int] = set()
         self._dirty_at: dict[int, int] = {}
 
@@ -437,7 +439,8 @@ class MarketMaker:
         sigma = max(row.get("rv_15s_bps", 0.0), p.tick / mid * 1e4 * 0.5, 0.05)
 
         inv_usd = st.inv * mid
-        q = P.quote_pair(p, mid, inv_usd, sigma, p_up, p_down, sess.spread_mult, bb, ba)
+        q = P.quote_pair(p, mid, inv_usd, sigma, p_up, p_down, sess.spread_mult, bb, ba,
+                     inside_ticks=self.args.inside_ticks)
 
         # 6. inventory hard box + cooldown
         cooling = {s: (now_ms - st.last_fill_ms[s]) < p.cooldown_s * 1000 for s in ("buy", "sell")}
@@ -605,6 +608,8 @@ def main() -> int:
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--tox-models", default="", help="override the toxicity model dir")
     ap.add_argument("--warmup", default="", help="dir with recorded merged books/prints to seed buffers")
+    ap.add_argument("--inside-ticks", type=int, default=1,
+                    help="price improvement inside the spread (0 = sit at the touch)")
     ap.add_argument("--q-max-usd", type=float, default=0.0,
                     help="override per-market inventory cap (0 = params.json)")
     ap.add_argument("--simple-requote", action="store_true",
@@ -697,6 +702,7 @@ def main() -> int:
                 st.equity = snap["equity"]
             mm.live_equity = snap["equity"]
             mm.live_available = snap["available"]
+            mm.live_orders = snap.get("orders", 0)
             if start_eq is None:
                 start_eq = snap["equity"]
                 log.info("live equity start %.4f USDC", start_eq)
@@ -736,8 +742,8 @@ def main() -> int:
                 eq = st.cash + st.inv * mid
                 elapsed = max(int(time.time() * 1000) - st.created_ms, 1)
                 cut = st.tox_blocked_ms / elapsed
-                log.info("[pnl] %-9s inv=%+.4f cash=%+.4f eq=%+.4f cut=%.1f%% tox=%d/%d stats=%s",
-                         s, st.inv, st.cash, eq, 100 * cut,
+                log.info("[pnl] %-9s inv=%+.4f acct_eq=%+.4f ord=%d cut=%.1f%% tox=%d/%d stats=%s",
+                         s, st.inv, mm.live_equity, mm.live_orders, 100 * cut,
                          st.stats.get("tox_triggers", 0), st.stats.get("tox_checks", 0),
                          dict(st.stats))
         if mm.killed:
