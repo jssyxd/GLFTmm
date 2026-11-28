@@ -128,6 +128,8 @@ class SymbolState:
         self.tox_model = None
         self.tox_thr = None
         self.tox_until_ms = 0
+        self.tox_blocked_ms = 0
+        self.created_ms = int(time.time() * 1000)
         self.tox_events = []
 
     # ---- model ---------------------------------------------------------
@@ -326,8 +328,13 @@ class MarketMaker:
             return
         st.stats["tox_checks"] += 1
         if p >= st.tox_thr:
-            st.tox_until_ms = max(st.tox_until_ms, now_ms + self.args.tox_gate_ms)
+            wall = int(time.time() * 1000)
+            prev = st.tox_until_ms
+            st.tox_until_ms = max(prev, wall + self.args.tox_gate_ms)
+            st.tox_blocked_ms += max(0, st.tox_until_ms - max(prev, wall))
             st.stats["tox_triggers"] += 1
+            if self.args.verbose:
+                log.debug("%s tox trigger p=%.3f thr=%.3f", st.p.symbol, p, st.tox_thr)
             st.tox_events.append({"ts": now_ms, "symbol": st.p.symbol, "p": round(p, 4),
                                   "thr": round(st.tox_thr, 4), "usd": tr.get("usd"),
                                   "side": tr.get("taker_side")})
@@ -368,7 +375,7 @@ class MarketMaker:
 
         # 4b. toxicity gate (H=1 s model, triggered by prints)
         st.stats["steps"] += 1
-        if now_ms < st.tox_until_ms:
+        if int(time.time() * 1000) < st.tox_until_ms:
             st.stats["tox_blocked"] += 1
             self.flatten(st, "toxicity")
             return
@@ -512,8 +519,8 @@ def main() -> int:
             for s, st in states.items():
                 mid = st.last_mid
                 eq = st.cash + st.inv * mid
-                steps = max(st.stats.get("steps", 0), 1)
-                cut = st.stats.get("tox_blocked", 0) / steps
+                elapsed = max(int(time.time() * 1000) - st.created_ms, 1)
+                cut = st.tox_blocked_ms / elapsed
                 log.info("[pnl] %-9s inv=%+.4f cash=%+.4f eq=%+.4f cut=%.1f%% tox=%d/%d stats=%s",
                          s, st.inv, st.cash, eq, 100 * cut,
                          st.stats.get("tox_triggers", 0), st.stats.get("tox_checks", 0),
@@ -534,11 +541,12 @@ def main() -> int:
         os.makedirs(out, exist_ok=True)
         summary = {}
         for s, st in states.items():
-            steps = max(st.stats.get("steps", 0), 1)
+            elapsed = max(int(time.time() * 1000) - st.created_ms, 1)
             summary[s] = {"inv": st.inv, "cash": st.cash, "mid": st.last_mid,
                           "equity": st.cash + st.inv * st.last_mid, "stats": dict(st.stats),
                           "params": st.p.symbol,
-                          "cut_ratio": round(st.stats.get("tox_blocked", 0) / steps, 4),
+                          "cut_ratio": round(st.tox_blocked_ms / elapsed, 4),
+                          "blocked_ms": st.tox_blocked_ms, "elapsed_ms": elapsed,
                           "tox_triggers": st.stats.get("tox_triggers", 0),
                           "tox_checks": st.stats.get("tox_checks", 0),
                           "tox_gate_ms": a.tox_gate_ms}
