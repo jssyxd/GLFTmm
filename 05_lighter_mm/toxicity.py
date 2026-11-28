@@ -103,22 +103,14 @@ def _rolling_asof(sec_ts, vals, q, window_s):
 
 
 # ------------------------------------------------------------------ build
-def build_events(bdf, tdf, symbol: str, horizons: list[int], k_bps: float | None = None):
-    if tdf.empty or bdf.empty:
-        return pd.DataFrame(), {}
+def _features_frame(bdf, tdf, q=None):
+    """All 22 features for every event time q (default: every trade ts). Causal."""
     bts = bdf["ts"].to_numpy()
     bmid = ((bdf["bb"] + bdf["ba"]) / 2.0).to_numpy()
-    tick = F._infer_tick(bdf)
-    tick_bps = tick / float(np.median(bmid)) * 1e4
-    k = float(k_bps) if k_bps else max(3.0 * tick_bps, 3.0)
-
-    q = tdf["ts"].to_numpy()
+    if q is None:
+        q = tdf["ts"].to_numpy()
     i0 = _asof_lt(bts, q)
     mid0 = bmid[np.maximum(i0, 0)]
-
-    gap = np.diff(bts)
-    big = np.concatenate([[0], np.cumsum(gap > 300_000)])   # cumulative hole count
-
     ofi, ofi_cum = book_ofi(bdf)
     sec_ts, park, gk = vol_terms(bdf)
     sig_park_15 = np.sqrt(np.maximum(_rolling_asof(sec_ts, park, q, 15), 0.0)) * 1e4
@@ -129,17 +121,14 @@ def build_events(bdf, tdf, symbol: str, horizons: list[int], k_bps: float | None
         "ts": q,
         "side_sign": np.where(tdf["side"].to_numpy() == "buy", 1.0, -1.0),
         "log_usd": np.log(np.maximum(tdf["usd"].to_numpy(), 1.0)),
-        # taker-flow imbalance (signed USD share)
         "ofi_1s": F._ofi(tdf, q, 1_000),
         "ofi_5s": F._ofi(tdf, q, 5_000),
         "ofi_30s": F._ofi(tdf, q, 30_000),
         "n_tr_5s": F._counts(tdf, q, 5_000),
         "n_tr_30s": F._counts(tdf, q, 30_000),
-        # book OFI (Cont-Kukanov-Stoikov on merged top of book)
         "bk_ofi_1s": _win_sum(ofi_cum, bts, q, 1_000),
         "bk_ofi_5s": _win_sum(ofi_cum, bts, q, 5_000),
         "bk_ofi_30s": _win_sum(ofi_cum, bts, q, 30_000),
-        # volatility
         "sig_park_15s": sig_park_15,
         "sig_gk_15s": sig_gk_15,
         "sig_gk_60s": sig_gk_60,
@@ -148,7 +137,6 @@ def build_events(bdf, tdf, symbol: str, horizons: list[int], k_bps: float | None
         "ret_5s": np.log(np.maximum(mid0, EPS) / np.maximum(bmid[np.maximum(_asof_lt(bts, q - 5_000), 0)], EPS)) * 1e4,
         "ret_30s": np.log(np.maximum(mid0, EPS) / np.maximum(bmid[np.maximum(_asof_lt(bts, q - 30_000), 0)], EPS)) * 1e4,
     })
-
     idx = np.maximum(i0, 0)
     bb, ba = bdf["bb"].to_numpy()[idx], bdf["ba"].to_numpy()[idx]
     bsz, asz = bdf["bsz"].to_numpy()[idx], bdf["asz"].to_numpy()[idx]
@@ -159,6 +147,22 @@ def build_events(bdf, tdf, symbol: str, horizons: list[int], k_bps: float | None
     g["obi_top5"] = (b5 - a5) / np.maximum(b5 + a5, EPS)
     g["log_depth_ratio5"] = np.log((b5 + 1.0) / (a5 + 1.0))
     g["since_trade_ms"] = (g["ts"] - np.concatenate([[q[0]], q[:-1]])).astype(float)
+    gap = np.diff(bts)
+    big = np.concatenate([[0], np.cumsum(gap > 300_000)])
+    return g, {"bts": bts, "bmid": bmid, "i0": i0, "big": big}
+
+
+def build_events(bdf, tdf, symbol: str, horizons: list[int], k_bps: float | None = None):
+    if tdf.empty or bdf.empty:
+        return pd.DataFrame(), {}
+    q = tdf["ts"].to_numpy()
+    bmid = ((bdf["bb"] + bdf["ba"]) / 2.0).to_numpy()
+    tick = F._infer_tick(bdf)
+    tick_bps = tick / float(np.median(bmid)) * 1e4
+    k = float(k_bps) if k_bps else max(3.0 * tick_bps, 3.0)
+    g, aux = _features_frame(bdf, tdf, q)
+    bts, bmid, i0, big = aux["bts"], aux["bmid"], aux["i0"], aux["big"]
+    mid0 = bmid[np.maximum(i0, 0)]
 
     valid = np.ones(len(g), dtype=bool)
     meta_h = {}
@@ -190,7 +194,8 @@ FEATURES = ["side_sign", "log_usd", "ofi_1s", "ofi_5s", "ofi_30s", "n_tr_5s", "n
             "ret_1s", "ret_5s", "ret_30s", "since_trade_ms"]
 
 
-def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: bool = False) -> dict:
+def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: bool = False,
+              save_dir: str | None = None, k_bps: float | None = None) -> dict:
     out = {"symbol": symbol, "venue": venue, "horizon_s": h, "rows": int(len(g))}
     y_all = g[f"toxic_{h}s"]
     if len(g) < MIN_ROWS and not allow_small:
@@ -245,6 +250,16 @@ def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: boo
         w = sum(v["n"] for v in per.values())
         out["auc_within_session"] = round(sum(v["auc"] * v["n"] for v in per.values()) / w, 4)
         out["min_session_auc"] = round(min(v["auc"] for v in per.values()), 4)
+    if save_dir:
+        os.makedirs(save_dir, exist_ok=True)
+        path = os.path.join(save_dir, f"{venue}_{symbol.replace('/', '_')}_{h}s.json")
+        booster.save(path, meta={"threshold": float(thr), "h": h, "k_bps": k_bps,
+                                 "auc_ws": out.get("auc_within_session"),
+                                 "lift": out.get("lift"), "positives": out.get("positives"),
+                                 "recall": out.get("recall"), "pass_rate": out.get("pass_rate"),
+                                 "usable": out.get("usable"), "features": FEATURES,
+                                 "trained_at_ms": int(__import__("time").time() * 1000)})
+        out["model_path"] = path
     out["usable"] = bool(
         out.get("met_bar")
         and out.get("lift", 0) >= 3.0
@@ -253,6 +268,35 @@ def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: boo
         and out.get("pass_rate", 1) < 0.35
         and out.get("recall", 0) >= 0.20)
     return out
+
+
+def live_row(books, trades, symbol: str, now_ms: int) -> dict | None:
+    """Feature row at the most recent trade, from the live buffers of run_mm.
+
+    books:  [{"ts","b":[[p,s]..],"a":[[p,s]..]}] merged books, oldest first
+    trades: [{"ts","usd","side"}] (side = taker side)
+    """
+    if len(books) < 3 or len(trades) < 2:
+        return None
+    bdf = pd.DataFrame([
+        {"ts": b["ts"],
+         "bb": b["b"][0][0], "ba": b["a"][0][0],
+         "bsz": b["b"][0][1], "asz": b["a"][0][1],
+         "bid5": sum(p * s for p, s in b["b"][:5]),
+         "ask5": sum(p * s for p, s in b["a"][:5])}
+        for b in books if b["b"] and b["a"]])
+    tdf = pd.DataFrame([{"ts": t["ts"], "usd": max(float(t["usd"]), 0.0),
+                         "side": t["side"]} for t in trades])
+    if bdf.empty or tdf.empty:
+        return None
+    bdf = bdf.sort_values("ts").drop_duplicates("ts").reset_index(drop=True)
+    tdf = tdf.sort_values("ts").drop_duplicates("ts").reset_index(drop=True)
+    tdf = tdf[tdf["ts"] <= now_ms]
+    if tdf.empty:
+        return None
+    q = np.array([int(tdf["ts"].iloc[-1])])
+    g, _ = _features_frame(bdf, tdf, q)
+    return g.iloc[-1].to_dict()
 
 
 def main() -> int:
@@ -264,6 +308,10 @@ def main() -> int:
     ap.add_argument("--k-bps", type=float, default=0.0, help="0 = auto max(3*tick,3bps)")
     ap.add_argument("--allow-small", action="store_true")
     ap.add_argument("--out", default="artifacts/toxicity")
+    ap.add_argument("--save-models", default="", help="dir for live-ready model files")
+    ap.add_argument("--only-open-sessions", action="store_true",
+                    help="drop rows in sessions where the venue rule forbids quoting "
+                         "(weekend/holiday); a gate trained on them is diluted to noise")
     a = ap.parse_args()
     horizons = [int(x) for x in a.horizons.split(",") if x.strip()]
 
@@ -274,8 +322,14 @@ def main() -> int:
             continue
         bdf, tdf = F.load_recording(a.root, a.venue, sym)
         g, meta = build_events(bdf, tdf, sym, horizons, a.k_bps or None)
+        if a.only_open_sessions and not g.empty:
+            allow = np.array([regime_mod.session_of(int(t), sym).allow for t in g["ts"]])
+            kept = int(allow.sum())
+            g = g[allow].reset_index(drop=True)
+            print(f"{sym}: open-session filter kept {kept}/{len(allow)} rows", flush=True)
         for h in horizons:
-            res = train_one(g, sym, a.venue, h, a.allow_small)
+            res = train_one(g, sym, a.venue, h, a.allow_small,
+                            save_dir=(a.save_models or None), k_bps=meta.get("k_bps"))
             res["k_bps"] = meta.get("k_bps")
             with open(os.path.join(a.out, f"{a.venue}_{sym.replace('/', '_')}_{h}s.json"), "w") as fh:
                 json.dump(res, fh, indent=1)

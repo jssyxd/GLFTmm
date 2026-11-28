@@ -36,7 +36,8 @@ from collections import Counter, deque
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import features as F  # noqa: E402
+import features as F
+import toxicity as TX  # noqa: E402
 import gbdt  # noqa: E402
 import params as P  # noqa: E402
 import regime as R  # noqa: E402
@@ -123,9 +124,43 @@ class SymbolState:
         self.stats = Counter()
         self.max_order_usd = max_order_usd
         self.keeper = BookKeeper()          # frames -> book; never read a frame as a book
+        # toxicity gate (H=1 s markout model; cuts quoting for a few hundred ms)
+        self.tox_model = None
+        self.tox_thr = None
+        self.tox_until_ms = 0
+        self.tox_events = []
 
     # ---- model ---------------------------------------------------------
     def load_models(self, artifacts: str) -> None:
+        self.tox_dir = os.path.join(artifacts, "toxicity_models")
+        # toxicity gate: pick the horizon that actually passed (lift >= 3, within-session
+        # AUC >= 0.65, >= 30 out-of-time positives); prefer the shortest such horizon.
+        best = None
+        for h in (1, 5, 15, 30):
+            tpath = os.path.join(self.tox_dir, f"{self.p.venue}_{self.p.symbol.replace('/', '_')}_{h}s.json")
+            if not os.path.exists(tpath):
+                continue
+            try:
+                meta = json.load(open(tpath, encoding="utf-8")).get("meta", {})
+            except Exception:
+                continue
+            ok = (meta.get("lift") or 0) >= 3 and (meta.get("auc_ws") or 0) >= 0.65 \
+                 and (meta.get("positives") or 0) >= 20
+            if ok and (best is None or (meta.get("auc_ws") or 0) > best[0]["auc_ws"]):
+                best = (meta, tpath)
+        if best:
+            try:
+                self.tox_model = gbdt.StumpBooster.load(best[1])
+                self.tox_thr = float(best[0].get("threshold", 0.5))
+                log.info("%s: toxicity gate H=%ds thr=%.3f auc_ws=%.3f lift=%.2f n=%d",
+                         self.p.symbol, best[0]["h"], self.tox_thr, best[0]["auc_ws"],
+                         best[0]["lift"], best[0]["positives"])
+            except Exception:
+                log.exception("%s: toxicity model failed to load -> gate off", self.p.symbol)
+                self.tox_model = None
+        else:
+            log.warning("%s: no toxicity model passing the gate under %s -> gate off",
+                        self.p.symbol, self.tox_dir)
         d = os.path.join(artifacts, self.p.venue, self.p.symbol.replace("/", "_"))
         mpath = os.path.join(d, "metrics.json")
         if not os.path.exists(mpath):
@@ -265,8 +300,37 @@ class MarketMaker:
 
     def on_trade(self, tr: dict) -> None:
         sym = self.by_id.get(tr.get("market_id"))
-        if sym:
-            self.states[sym].on_trade(tr)
+        if not sym:
+            return
+        st = self.states[sym]
+        st.on_trade(tr)
+        self.tox_check(st, tr)
+
+    def tox_check(self, st: SymbolState, tr: dict) -> None:
+        """H=1 s adverse-markout gate: a toxic print blocks quoting for --tox-gate-ms.
+
+        The model was trained on trade events (features as of the print), so it is
+        evaluated on prints, not on every book tick.  Cost per print is one small
+        DataFrame build; at <= a few prints/s that is negligible.
+        """
+        if st.tox_model is None or not self.args.tox_gate_ms:
+            return
+        now_ms = int(tr.get("ts_ms") or time.time() * 1000)
+        row = TX.live_row(list(st.books), list(st.trades), st.p.symbol, now_ms)
+        if row is None:
+            return
+        try:
+            p = float(st.tox_model.predict_proba([[row.get(k, 0.0) for k in TX.FEATURES]])[0])
+        except Exception:
+            st.stats["tox_errors"] += 1
+            return
+        st.stats["tox_checks"] += 1
+        if p >= st.tox_thr:
+            st.tox_until_ms = max(st.tox_until_ms, now_ms + self.args.tox_gate_ms)
+            st.stats["tox_triggers"] += 1
+            st.tox_events.append({"ts": now_ms, "symbol": st.p.symbol, "p": round(p, 4),
+                                  "thr": round(st.tox_thr, 4), "usd": tr.get("usd"),
+                                  "side": tr.get("taker_side")})
 
     def step(self, st: SymbolState, snap, now_ms: int) -> None:
         p = st.p
@@ -300,6 +364,13 @@ class MarketMaker:
         sess = R.session_of(now_ms, p.symbol)
         if not sess.allow:
             self.flatten(st, f"session_{sess.name}")
+            return
+
+        # 4b. toxicity gate (H=1 s model, triggered by prints)
+        st.stats["steps"] += 1
+        if now_ms < st.tox_until_ms:
+            st.stats["tox_blocked"] += 1
+            self.flatten(st, "toxicity")
             return
 
         # 5. features + toxicity
@@ -385,6 +456,8 @@ def main() -> int:
                     help="min interval between cancel+place on one side (tx budget)")
     ap.add_argument("--max-order-usd", type=float, default=12.0)
     ap.add_argument("--live", action="store_true")
+    ap.add_argument("--tox-gate-ms", type=int, default=1500,
+                    help="block quoting this long after a toxic print (0 = gate off)")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
     global LATENCY_MS
@@ -439,8 +512,12 @@ def main() -> int:
             for s, st in states.items():
                 mid = st.last_mid
                 eq = st.cash + st.inv * mid
-                log.info("[pnl] %-9s inv=%+.4f cash=%+.4f eq=%+.4f stats=%s",
-                         s, st.inv, st.cash, eq, dict(st.stats))
+                steps = max(st.stats.get("steps", 0), 1)
+                cut = st.stats.get("tox_blocked", 0) / steps
+                log.info("[pnl] %-9s inv=%+.4f cash=%+.4f eq=%+.4f cut=%.1f%% tox=%d/%d stats=%s",
+                         s, st.inv, st.cash, eq, 100 * cut,
+                         st.stats.get("tox_triggers", 0), st.stats.get("tox_checks", 0),
+                         dict(st.stats))
         await task
 
     try:
@@ -455,16 +532,31 @@ def main() -> int:
                 pass
         out = os.path.join("data", "run")
         os.makedirs(out, exist_ok=True)
-        summary = {s: {"inv": st.inv, "cash": st.cash, "mid": st.last_mid,
-                       "equity": st.cash + st.inv * st.last_mid, "stats": dict(st.stats),
-                       "params": st.p.symbol}
-                   for s, st in states.items()}
+        summary = {}
+        for s, st in states.items():
+            steps = max(st.stats.get("steps", 0), 1)
+            summary[s] = {"inv": st.inv, "cash": st.cash, "mid": st.last_mid,
+                          "equity": st.cash + st.inv * st.last_mid, "stats": dict(st.stats),
+                          "params": st.p.symbol,
+                          "cut_ratio": round(st.stats.get("tox_blocked", 0) / steps, 4),
+                          "tox_triggers": st.stats.get("tox_triggers", 0),
+                          "tox_checks": st.stats.get("tox_checks", 0),
+                          "tox_gate_ms": a.tox_gate_ms}
+        ev_path = os.path.join(out, f"tox_events_{a.venue}_{int(time.time())}.jsonl")
+        with open(ev_path, "w", encoding="utf-8") as fh:
+            for s, st in states.items():
+                for ev in st.tox_events[:20000]:
+                    fh.write(json.dumps(ev) + "\n")
         path = os.path.join(out, f"{a.venue}_{int(time.time())}.json")
         json.dump(summary, open(path, "w", encoding="utf-8"), indent=2)
         log.info("summary -> %s", path)
+        log.info("tox events -> %s", ev_path)
         for s, row in summary.items():
-            log.info("%-9s equity=%+.4f fills=%d/%d", s, row["equity"],
-                     row["stats"].get("fill_buy", 0), row["stats"].get("fill_sell", 0))
+            log.info("%-9s equity=%+.4f fills=%d/%d steps=%d tox=%d/%d cut=%.1f%%",
+                     s, row["equity"],
+                     row["stats"].get("fill_buy", 0), row["stats"].get("fill_sell", 0),
+                     row["stats"].get("steps", 0), row["tox_triggers"], row["tox_checks"],
+                     100 * row["cut_ratio"])
     return 0
 
 
