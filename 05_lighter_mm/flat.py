@@ -29,6 +29,15 @@ async def main() -> int:
     c = lighter.SignerClient(VENUES[venue]["rest"], int(os.environ["LIGHTER_ACCOUNT_INDEX"]),
                              {int(os.environ.get("LIGHTER_API_KEY_INDEX", "0")): os.environ["LIGHTER_API_PRIVATE_KEY"]})
     tif_ioc = getattr(c, "ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL", 0)
+    # cancel first: orders left from a previous run would otherwise stack up across restarts
+    for sym in symbols:
+        m = reg[sym]
+        try:
+            r = await c.cancel_all_orders(getattr(c, "CANCEL_ALL_TIF_IMMEDIATE", 0), 0,
+                                          cancel_all_market_index=m.market_id)
+            print(sym, "cancel_all", r[2] if isinstance(r, tuple) else r)
+        except Exception as e:
+            print(sym, "cancel_all failed", e)
     for sym in symbols:
         m = reg[sym]
         sz = positions.get(m.market_id, 0.0)

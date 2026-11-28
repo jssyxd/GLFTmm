@@ -296,9 +296,12 @@ def fetch_account(rest_base: str, account_index: int) -> dict:
             sz = 0.0
         if abs(sz) > 0:
             pos[int(p_["market_id"])] = sz
+    # account-level pending_order_count is a stub (always 0 on RH); the real count is
+    # per position in open_order_count
+    orders = sum(int(p_.get("open_order_count") or 0) for p_ in acc.get("positions") or [])
     return {"equity": float(acc.get("collateral") or 0.0), "positions": pos,
             "available": float(acc.get("available_balance") or 0.0),
-            "orders": int(acc.get("pending_order_count") or 0)}
+            "orders": orders}
 
 
 class MarketMaker:
@@ -737,6 +740,13 @@ def main() -> int:
         nonlocal signer
         signer = build_signer(a.venue, VENUES[a.venue]["rest"], a.live)
         mm.signer = signer
+        if a.live:
+            # clear any order left behind by a previous process before quoting
+            for st0 in states.values():
+                try:
+                    await signer.cancel_all(st0.p.market_id)
+                except Exception:
+                    log.warning("%s: startup cancel_all failed", st0.p.symbol)
         task = asyncio.create_task(
             stream(a.venue, by_id.keys(), mm.on_book, mm.on_trade, stop_after_s=a.minutes * 60))
         acct = (asyncio.create_task(account_loop())
