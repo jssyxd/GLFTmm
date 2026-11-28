@@ -265,9 +265,16 @@ def quote_pair(p: SymbolParams, mid: float, inv_usd: float, sigma_1s_bps: float,
     ask_px = p.round_price(ask_px, "ask")
     if bid_px >= ask_px:
         bid_px = p.round_price(ask_px - p.tick, "bid")
-    notional = min(p.max_order_usd, max(p.min_quote_usd, 10.0))
-    size = p.round_size(notional / mid) if mid else 0.0
+    # the venue rejects orders whose notional is below min_quote_amount, and rounding the
+    # size down can land just under it (observed 9.98 vs 10.00 -> code 21706)
+    notional = max(p.max_order_usd, p.min_quote_usd * 1.05, 10.0)
+    if mid:
+        raw = notional / mid
+        q = 10 ** p.size_decimals
+        size = math.ceil(raw * q) / q
+    else:
+        size = 0.0
     if size < p.min_base:
-        size = p.round_size(p.min_base)
+        size = p.min_base
     return {"bid": bid_px, "ask": ask_px, "size": size, "mid": mid, "half_bps": half,
             "skew_bps": skew, "debug": dbg, "notional_usd": size * mid}

@@ -29,6 +29,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -133,6 +134,7 @@ class SymbolState:
         self.tox_blocked_ms = 0
         self.created_ms = int(time.time() * 1000)
         self.tox_events = []
+        self.equity = None
 
     # ---- model ---------------------------------------------------------
     def load_models(self, artifacts: str) -> None:
@@ -275,6 +277,25 @@ class SymbolState:
         return (self.last_mid / ref - 1.0) * 1e4 if ref else 0.0
 
 
+def fetch_account(rest_base: str, account_index: int) -> dict:
+    """Public account read: collateral + signed position per market. No auth needed."""
+    import urllib.request
+    url = f"{rest_base}/api/v1/account?by=index&value={int(account_index)}"
+    with urllib.request.urlopen(url, timeout=5) as r:
+        data = json.loads(r.read())
+    acc = (data.get("accounts") or [{}])[0]
+    pos = {}
+    for p_ in acc.get("positions") or []:
+        try:
+            sz = float(p_.get("position") or 0.0) * (1 if int(p_.get("sign", 1)) >= 0 else -1)
+        except (TypeError, ValueError):
+            sz = 0.0
+        if abs(sz) > 0:
+            pos[int(p_["market_id"])] = sz
+    return {"equity": float(acc.get("collateral") or 0.0), "positions": pos,
+            "available": float(acc.get("available_balance") or 0.0)}
+
+
 class MarketMaker:
     def __init__(self, args, states: dict[str, SymbolState], signer, by_id: dict[int, str]):
         self.args = args
@@ -284,8 +305,13 @@ class MarketMaker:
         self.started = time.time()
         self.last_heartbeat = 0.0
         self._last_loop: dict[str, int] = {}
+        self.killed = False
+        self.live_equity = 0.0
+        self.live_available = 0.0
+        self._dirty_markets: set[int] = set()
+        self._dirty_at: dict[int, int] = {}
 
-    def on_book(self, snap, snapshot: bool = False) -> None:
+    async def on_book(self, snap, snapshot: bool = False) -> None:
         sym = self.by_id.get(snap.market_id)
         if not sym:
             return
@@ -298,12 +324,12 @@ class MarketMaker:
             return
         self._last_loop[sym] = now_ms
         try:
-            self.step(st, merged, now_ms)
+            await self.step(st, merged, now_ms)
         except Exception:
             log.exception("%s step failed", sym)
             st.stats["errors"] += 1
 
-    def on_trade(self, tr: dict) -> None:
+    async def on_trade(self, tr: dict) -> None:
         sym = self.by_id.get(tr.get("market_id"))
         if not sym:
             return
@@ -360,7 +386,9 @@ class MarketMaker:
                                   "thr": round(st.tox_thr, 4), "usd": tr.get("usd"),
                                   "side": tr.get("taker_side")})
 
-    def step(self, st: SymbolState, snap, now_ms: int) -> None:
+    async def step(self, st: SymbolState, snap, now_ms: int) -> None:
+        if self.killed:
+            return
         p = st.p
         bb, ba = snap.best_bid, snap.best_ask
         if not bb or not ba:
@@ -369,13 +397,13 @@ class MarketMaker:
 
         # 1. stale feed watchdog
         if now_ms - snap.ts_ms > STALE_FEED_MS if snap.ts_ms else False:
-            self.flatten(st, "stale_feed")
+            await self.flatten(st, "stale_feed")
             return
 
         # 2. impulse kill (cannot out-run the 200 ms RH cancel, so leave the book)
         drift = st.mid_drift_1s_bps(now_ms)
         if abs(drift) >= DRIFT_KILL_BPS:
-            self.flatten(st, f"drift_{drift:.1f}bps")
+            await self.flatten(st, f"drift_{drift:.1f}bps")
             st.frozen_until_ms = now_ms + int(FREEZE_AFTER_KILL_S * 1000)
             return
         if now_ms < st.frozen_until_ms:
@@ -383,7 +411,7 @@ class MarketMaker:
 
         # 3. VPIN fuse
         if st.vpin.ready() and st.vpin.value() >= st.vpin.threshold():
-            self.flatten(st, "vpin")
+            await self.flatten(st, "vpin")
             st.frozen_until_ms = now_ms + 30_000
             st.stats["vpin_cuts"] += 1
             return
@@ -391,14 +419,14 @@ class MarketMaker:
         # 4. session gate
         sess = R.session_of(now_ms, p.symbol)
         if not sess.allow:
-            self.flatten(st, f"session_{sess.name}")
+            await self.flatten(st, f"session_{sess.name}")
             return
 
         # 4b. toxicity gate (H=1 s model, triggered by prints)
         st.stats["steps"] += 1
         if int(time.time() * 1000) < st.tox_until_ms:
             st.stats["tox_blocked"] += 1
-            self.flatten(st, "toxicity")
+            await self.flatten(st, "toxicity")
             return
 
         # 5. features + toxicity
@@ -416,8 +444,8 @@ class MarketMaker:
         allow_buy = inv_usd < p.q_max_usd and not cooling["buy"] and p_down < st.thresholds["y_down"]
         allow_sell = inv_usd > -p.q_max_usd and not cooling["sell"] and p_up < st.thresholds["y_up"]
 
-        self.reconcile(st, "buy", q["bid"] if allow_buy else 0.0, q["size"], now_ms)
-        self.reconcile(st, "sell", q["ask"] if allow_sell else 0.0, q["size"], now_ms)
+        await self.reconcile(st, "buy", q["bid"] if allow_buy else 0.0, q["size"], now_ms)
+        await self.reconcile(st, "sell", q["ask"] if allow_sell else 0.0, q["size"], now_ms)
 
         if time.time() - self.last_heartbeat > 5:
             self.last_heartbeat = time.time()
@@ -428,7 +456,7 @@ class MarketMaker:
                      q["half_bps"], q["bid"], q["ask"], eq,
                      st.stats["fill_buy"], st.stats["fill_sell"])
 
-    def reconcile(self, st: SymbolState, side: str, price: float, size: float, now_ms: int) -> None:
+    async def reconcile(self, st: SymbolState, side: str, price: float, size: float, now_ms: int) -> None:
         p = st.p
         cur = st.orders.get(side)
         free_at = st.pending_free_at.get(side, 0)
@@ -437,11 +465,15 @@ class MarketMaker:
         # Lighter enforces a 16-transaction nonce window and per-tier request rates;
         # a cancel+place pair per tick change burns it (observed: 98 tx/min on XAG).
         # Deadband + minimum interval, same idea as the inherited QueueDeadband.
+        if self.args.simple_requote and p.market_id in self._dirty_markets:
+            # a previous side already paid for cancel_all in this cycle
+            if now_ms - self._dirty_at.get(p.market_id, 0) < self.args.requote_min_ms:
+                return
         if cur is not None and now_ms - st.last_requote_ms[side] < self.args.requote_min_ms:
             return
         if price <= 0:
             if cur:
-                self.signer.cancel(cur)
+                await self.signer.cancel(cur)
                 st.orders.pop(side, None)
                 st.pending_free_at[side] = now_ms + LATENCY_MS
                 st.stats[f"cancel_{side}"] += 1
@@ -449,27 +481,104 @@ class MarketMaker:
         if cur is not None:
             if abs(cur.price - price) < 2 * p.tick - 1e-12:
                 return
-            self.signer.cancel(cur)
+            if self.args.simple_requote:
+                await self.signer.cancel_all(p.market_id)
+                st.orders.clear()
+                self._dirty_markets.add(p.market_id)
+                self._dirty_at[p.market_id] = now_ms
+                st.stats["cancel_all"] += 1
+                return
+            await self.signer.cancel(cur)
             st.orders.pop(side, None)
             st.pending_free_at[side] = now_ms + LATENCY_MS
             st.stats[f"cancel_{side}"] += 1
             return
+        if self.args.live and self.live_available and self.live_available < price * size * 0.6:
+            st.stats["margin_skips"] += 1
+            return
         o = Order(market_id=p.market_id, symbol=p.symbol, side=side, price=price, size=size,
-                  client_id=int(time.time() * 1000) % 2**31)
-        self.signer.place(o)
+                  client_id=int(time.time() * 1000) % 2**31,
+                  meta={"price_decimals": p.price_decimals, "size_decimals": p.size_decimals})
+        await self.signer.place(o)
         st.orders[side] = o
         st.last_requote_ms[side] = now_ms
         st.stats[f"place_{side}"] += 1
 
-    def flatten(self, st: SymbolState, why: str) -> None:
+    async def close_position(self, st: SymbolState) -> None:
+        """Cross the touch with a reduce-only IOC so we never leave inventory behind."""
+        p = st.p
+        if abs(st.inv) < max(p.min_base, 10 ** (-p.size_decimals)):
+            return
+        if not st.books:
+            return
+        b = st.books[-1]
+        bb, ba = b["b"][0][0], b["a"][0][0]
+        side = "sell" if st.inv > 0 else "buy"
+        px = ba * 1.01 if side == "buy" else bb * 0.99
+        q = 10 ** p.size_decimals
+        size = math.ceil(abs(st.inv) * q) / q
+        o = Order(market_id=p.market_id, symbol=p.symbol, side=side,
+                  price=p.round_price(px, side), size=size,
+                  client_id=int(time.time() * 1000) % 2**31,
+                  meta={"price_decimals": p.price_decimals, "size_decimals": p.size_decimals,
+                        "reduce_only": True,
+                        "tif": getattr(self.signer.client, "ORDER_TIME_IN_FORCE_IMMEDIATE_OR_CANCEL", 0)
+                        if getattr(self.signer, "client", None) is not None else 0})
+        try:
+            await self.signer.place(o)
+            st.stats["close_positions"] += 1
+            log.warning("%s close position %s %.6f @ %.4f", p.symbol, side, size, o.price)
+        except Exception:
+            log.exception("%s close position failed", p.symbol)
+
+    async def flatten(self, st: SymbolState, why: str) -> None:
         if not st.orders:
             return
         for side, o in list(st.orders.items()):
-            self.signer.cancel(o)
+            await self.signer.cancel(o)
             st.orders.pop(side, None)
             st.pending_free_at[side] = int(time.time() * 1000) + LATENCY_MS
         st.stats[f"flatten_{why.split('_')[0]}"] += 1
         log.warning("%s flatten: %s", st.p.symbol, why)
+
+
+def load_warmup(states: dict[str, SymbolState], warmup_dir: str, venue: str,
+                seconds: float = 900.0) -> None:
+    """Seed the live buffers from recorded merged books + prints.
+
+    Removes the online warm-up blind spot: the gate needs >=60 s of books and the drift
+    guard needs 1 s of mids, so without this the first evaluations start from a short
+    buffer (which is exactly where the false triggers came from).
+    """
+    for sym, st in states.items():
+        path = os.path.join(warmup_dir, venue, sym.replace("/", "_") + ".jsonl")
+        if not os.path.exists(path):
+            log.warning("%s: no warmup file %s", sym, path)
+            continue
+        books = trades = 0
+        cutoff = None
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                ts = int(r["ts"])
+                if cutoff is None:
+                    cutoff = ts - int(seconds * 1000)
+                if ts < cutoff:
+                    continue
+                if r.get("k") == "b":
+                    st.books.append({"ts": ts, "b": r["b"], "a": r["a"]})
+                    st.last_mid = (r["b"][0][0] + r["a"][0][0]) / 2.0
+                    st.mid_hist.append((ts, st.last_mid))
+                    books += 1
+                elif r.get("k") == "t":
+                    st.trades.append({"ts": ts, "p": r["p"], "s": r["s"],
+                                      "usd": r["usd"], "side": r["side"]})
+                    st.vpin.update(r["usd"], r["side"])
+                    trades += 1
+        log.info("%s: warmup %d books / %d prints from %s", sym, books, trades, path)
 
 
 def main() -> int:
@@ -485,6 +594,13 @@ def main() -> int:
     ap.add_argument("--max-order-usd", type=float, default=12.0)
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--tox-models", default="", help="override the toxicity model dir")
+    ap.add_argument("--warmup", default="", help="dir with recorded merged books/prints to seed buffers")
+    ap.add_argument("--q-max-usd", type=float, default=0.0,
+                    help="override per-market inventory cap (0 = params.json)")
+    ap.add_argument("--simple-requote", action="store_true",
+                    help="cancel_all + replace instead of per-order cancel (SDK 1.0 hides order ids)")
+    ap.add_argument("--max-loss-usd", type=float, default=3.0,
+                    help="live kill switch: stop and cancel when equity drops by this much")
     ap.add_argument("--tox-debug", type=int, default=0,
                     help="dump the first N gate evaluations (features + p) to data/run")
     ap.add_argument("--tox-gate-ms", type=int, default=1500,
@@ -524,22 +640,80 @@ def main() -> int:
                                min_quote_usd=m.min_quote_amount, min_base=m.min_base_amount)
         bucket = P.vpin_bucket_usd(reg[s].daily_ntl)
         st = SymbolState(p, a.max_order_usd, dry=not a.live, vpin_bucket_usd=bucket)
+        if a.q_max_usd:
+            p.q_max_usd = a.q_max_usd
         st.tox_dir_override = a.tox_models or None
         st.load_models(a.artifacts)
         log.info("%s: vpin bucket $%.0f (24h ntl $%.0f)", s, bucket, reg[s].daily_ntl)
         states[s] = st
 
-    signer = build_signer(a.venue, VENUES[a.venue]["rest"], a.live)
+    # the SDK's SignerClient creates an aiohttp session in __init__, which needs a running
+    # event loop; build it inside run() and hand it to the maker then.
+    signer = None
     by_id = {states[s].p.market_id: s for s in states}
-    mm = MarketMaker(a, states, signer, by_id)
+    mm = MarketMaker(a, states, None, by_id)
 
     log.info("mode=%s venue=%s symbols=%s loop=%dms latency_model=%dms",
              "LIVE" if a.live else "DRY-RUN", a.venue, list(states), a.loop_ms, LATENCY_MS)
 
+    if a.warmup:
+        load_warmup(states, a.warmup, a.venue)
+
+    account_index = int(os.environ.get("LIGHTER_ACCOUNT_INDEX", "0") or 0)
+    rest_base = VENUES[a.venue]["rest"]
+
+    async def account_loop() -> None:
+        """Live inventory/equity from the venue, plus the loss kill switch.
+
+        Without this the live loop would never learn about fills (st.inv stays 0) and the
+        inventory cap would be decorative.
+        """
+        nonlocal start_eq
+        while True:
+            await asyncio.sleep(2.0)
+            try:
+                snap = await asyncio.to_thread(fetch_account, rest_base, account_index)
+            except Exception as e:
+                log.warning("account poll failed: %s", e)
+                continue
+            for sym, st in states.items():
+                st.inv = snap["positions"].get(st.p.market_id, 0.0)
+                st.equity = snap["equity"]
+            mm.live_equity = snap["equity"]
+            mm.live_available = snap["available"]
+            if start_eq is None:
+                start_eq = snap["equity"]
+                log.info("live equity start %.4f USDC", start_eq)
+            if a.max_loss_usd and snap["equity"] < start_eq - a.max_loss_usd:
+                log.critical("KILL SWITCH: equity %.4f < start %.4f - %.4f; flattening",
+                             snap["equity"], start_eq, a.max_loss_usd)
+                mm.killed = True
+                for st in states.values():
+                    try:
+                        await self_kill(st)
+                        await mm.close_position(st)
+                    except Exception:
+                        log.exception("flatten failed")
+                break
+
+    async def self_kill(st):
+        try:
+            await signer.cancel_all(st.p.market_id)
+        except Exception:
+            log.exception("cancel_all failed")
+        st.orders.clear()
+
+    start_eq = None
     async def run() -> None:
+        nonlocal signer
+        if a.live:
+            signer = build_signer(a.venue, VENUES[a.venue]["rest"], True)
+            mm.signer = signer
         task = asyncio.create_task(
             stream(a.venue, by_id.keys(), mm.on_book, mm.on_trade, stop_after_s=a.minutes * 60))
-        while not task.done():
+        acct = (asyncio.create_task(account_loop())
+                if a.live and account_index else None)
+        while not task.done() and not mm.killed:
             await asyncio.sleep(15)
             for s, st in states.items():
                 mid = st.last_mid
@@ -550,18 +724,27 @@ def main() -> int:
                          s, st.inv, st.cash, eq, 100 * cut,
                          st.stats.get("tox_triggers", 0), st.stats.get("tox_checks", 0),
                          dict(st.stats))
-        await task
+        if mm.killed:
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        if acct:
+            acct.cancel()
+        if a.live and signer is not None:
+            for st in states.values():
+                try:
+                    await signer.cancel_all(st.p.market_id)
+                except Exception:
+                    log.exception("shutdown cancel_all failed")
+                try:
+                    await mm.close_position(st)
+                except Exception:
+                    log.exception("shutdown close_position failed")
 
     try:
         asyncio.run(run())
     except KeyboardInterrupt:
         pass
     finally:
-        for st in states.values():
-            try:
-                signer.cancel_all(st.p.market_id)
-            except Exception:
-                pass
         out = os.path.join("data", "run")
         os.makedirs(out, exist_ok=True)
         summary = {}

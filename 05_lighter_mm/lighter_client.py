@@ -319,6 +319,7 @@ def parse_trades(msg: dict) -> list[dict]:
 async def stream(venue: str, market_ids: Iterable[int], on_book, on_trade, stop_after_s: float | None = None):
     """Single-connection WS consumer for N markets. Reconnects with backoff."""
     import asyncio
+    import inspect
 
     import websockets
 
@@ -348,14 +349,20 @@ async def stream(venue: str, market_ids: Iterable[int], on_book, on_trade, stop_
                         backoff = 1.0
                     t = msg.get("type")
                     if t == "subscribed/order_book":
-                        on_book(parse_book(msg), snapshot=True)
+                        r = on_book(parse_book(msg), snapshot=True)
+                        if inspect.isawaitable(r):
+                            await r
                     elif t == "update/order_book":
-                        on_book(parse_book(msg), snapshot=False)
+                        r = on_book(parse_book(msg), snapshot=False)
+                        if inspect.isawaitable(r):
+                            await r
                     elif t in ("subscribed/trade", "update/trade"):
                         # the venue's `trades` array is newest-first; emit oldest-first so
                         # every recorded/derived series stays monotonic in ts
                         for tr in sorted(parse_trades(msg), key=lambda x: x["ts_ms"]):
-                            on_trade(tr)
+                            r = on_trade(tr)
+                            if inspect.isawaitable(r):
+                                await r
                     elif msg.get("error"):
                         raise VenueError(f"ws error: {msg['error']}")
         except Exception:
