@@ -7,6 +7,7 @@ position, and turnover per hour as a multiple of the leg's principal.
 CLI: python 05_lighter_mm/leg_summary.py [--dir data/live] [--venue rh,mainnet]
 """
 import argparse
+import ast
 import glob
 import json
 import os
@@ -53,7 +54,8 @@ def main() -> int:
         stats = {}
         if pnl:
             try:
-                stats = json.loads(pnl[-1][5])
+                # the log prints dict(stats) -> single quotes; json.loads rejects those
+                stats = ast.literal_eval(pnl[-1][5])
             except Exception:
                 stats = {}
         stamps = re.findall(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", text, re.M)
