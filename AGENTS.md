@@ -1,125 +1,159 @@
 # Repository Guidelines
 
-Single-operator HFT market-making repo (Chinese comments, English identifiers). It is **research + one live daemon**, not a library: the hot path is `02_rwa_tokenized_equity_mm/core/hyperliquid_sndk_live.py`, everything else feeds it (features, pricing math, regime classification) or evaluates it (backtest matrix, audit reports).
-
-Branch layout matters: `main` = market-making line (01/02/03 + shared). `tree-twin` = the abandoned pre-IPO cross-arb line (`04_preipo_cross_arb/`), which is **absent on main**. Do not assume files exist on both branches.
-
 ## Project Overview
 
-- **Purpose**: quote both sides of a thin order book, earn half-spread, survive adverse selection. Three theoretical pillars:
-  1. Stationary GLFT (Guéant–Tapia–Manziadi) pricing instead of Avellaneda–Stoikov, because perps have no expiry (an `(T-t)` term decays to zero at the position limit and stops defending).
-  2. Fee-endogenous spread hurdle — fees enter the quote as a hard lower bound, never as a post-hoc deduction.
-  3. Toxicity defense in layers: LightGBM adverse-selection gate (pre-event) → VPIN fuse (in-event) → 5 s one-sided fill cooldown → inventory hard box.
-- **Business lines**: `01_crypto_altcoin_perp_mm` (CEX perps: OKX WOO/CORE/CHZ/LTC), `02_rwa_tokenized_equity_mm` (tokenized-equity perps: Hyperliquid HIP-3 `xyz:SNDK`, `xyz:NVDA`, `xyz:MU`, `xyz:SKHY`), `03_dex_concentrated_lp_mm` (Uniswap-V3-style range LP + delta hedge, math only), `05_lighter_mm` (Lighter + Lighter-on-Robinhood: recorder, market screen, per-symbol toxicity models, 300 ms-latency backtest, dry-run loop).
-- **Reality check before trusting README.md**: README describes far more than the repo contains. `01_*/core/`, `01_*/backtest/`, `03_*/core/`, `03_*/backtest/`, `shared/data_lake_client/` do **not** exist. The only *live-verified* daemon is the Hyperliquid one; `05_lighter_mm/run_mm.py` is dry-run only (its `LighterSdkSigner` path is unverified, and production execution should use the official Nautilus `LIGHTER`/`LIGHTER_ROBINHOOD` adapter).
+GLFTmm is a single-operator market-making research repo: record L2/tick data from Lighter venues, screen markets, train per-symbol toxicity gates, quote both sides of a thin book, survive adverse selection. It is **research plus one live daemon**, not a library.
+
+Two mostly independent stacks:
+
+- **05_lighter_mm** (current live track). Lighter mainnet and Lighter-on-Robinhood Chain. `rh` = chain 466324, quoted in USDG; `mainnet` = chain 304, quoted in USDC.
+- **02_rwa_tokenized_equity_mm** (legacy live track). Hyperliquid HIP-3 `xyz:SNDK`, live daemon `core/hyperliquid_sndk_live.py`.
+
+`01_crypto_altcoin_perp_mm` (VPIN fuse only) and `03_dex_concentrated_lp_mm` (LP math, unwired) are research fragments.
+
+Verify claims against code before trusting `README.md`. It overstates the repo: `01_*/core/`, `01_*/backtest/`, `03_*/core/`, `03_*/backtest/`, `shared/data_lake_client/`, `04_preipo_cross_arb/`, and `05_lighter_mm/tests/` do not exist. Tests live in the repo-root `tests/`. Branches are `main` (all tracks), `okx` (01), `hyperliquid` (02), `lighter` and `lrh` (05); file sets differ per branch, so verify a path exists on the branch you are on.
 
 ## Architecture & Data Flow
 
 ```
-market data ──► features ──► pricing ──► gates ──► orders ──► inventory
- (WS l2Book)   (OFI, vol)   (GLFT)     (regime/   (ALO      (polled
-                                        toxic/     post-only) REST)
-                                        cooldown)
+WS frames ─► recorder.py ─► data/raw/<venue>/<SYM>/{books,trades}-*.jsonl
+                                   │
+        book_replay.iter_books()   │  BookKeeper merge: sn=1 replaces the book,
+                                   ▼  sn=0 delta carries ABSOLUTE size (0 removes)
+        features.build / toxicity.build_events   (26 FEATURES, labels y_up/y_down)
+                                   ▼
+        trainer.fit_symbol / toxicity.train_one ─► gbdt.StumpBooster
+                                   ▼
+        artifacts/toxicity_models*/ , artifacts/<venue>/<SYM>/{y_up,y_down,metrics}.json
+                                   ▼
+        walkforward.py (folds + purge) ─► params/ml_params.json   (written, never read back)
+        screen.py ─► params/params.json ─► run_mm.py ─► signer.py
+                                                 (DryRunSigner | LighterSdkSigner)
 ```
 
-Layers, in dependency order:
+Live loop gates inside `run_mm.MarketMaker.step`, in order: stale feed (3 s) → drift kill (8.5 bps) → VPIN cut (0.70) → session gate (`regime.session_of`) → toxicity block (`tox_until_ms`) → inventory box (`q_max_usd`) plus one-sided cooldown.
 
-1. **Data lake** (`scripts/ingest_*.py` → `W:\database\01_raw_lake\<exchange>\<symbol>\<dtype>\YYYY-MM\*.parquet`, audited by `scripts/verify_lake_governance.py` into `manifest_governance.json`). Governance contract: Left-Open/Right-Close timestamps, monotonic time, `APPROVED_FOR_RESEARCH` tag required before a dataset may be backtested.
-2. **Causal features** — `shared/toxic_gate/causal_features.py`: rolling OFI over 50 trades, rolling log-return vol, and the label `is_toxic_flow = |fwd 10-tick return| > 5 bps`. Forbidden here: `bfill()`, any use of the current/future row.
-3. **Pricing kernel** — `shared/glft_engine/glft_solver.py::StationaryGLFTEngine`: reservation price `micro - q·γ·σ²·λ_inv·P` with `λ_inv` stepping 1→3→8 at 60%/80% of `q_max`; optimal half-spreads; fee hurdle `max(min_spread_bps/2, fee_maker_bps*2.0)`.
-4. **Defense** — `shared/sentinel/market_regime_sentinel.py` (returns `HEALTHY_MM` / `EXPAND_SPREAD` / `HALT_TOXIC` / `DEPTH_INSUFFICIENT` plus a dynamic `recommended_min_spread_bps`), `01_*/models/vpin_gate.py` (`VPINCalculator`, 50 buckets, 0.70 fuse; `DefensiveCooldownManager`, 5 s), `02_*/regime/regime_classifier.py` (ET session → regime 0/1/2, Monday 09:15–09:30 gap-defence window).
-5. **Execution** — `hyperliquid_sndk_live.py`: two daemon threads each running their own `asyncio.run()` (channel 1 public `l2Book fast=True`, channel 2 private `userFills`), shared state behind `threading.Lock`, synchronous 1 s main loop that re-reads account state and open orders through REST (`urllib`), places 100 % post-only `Alo` orders, cancels on `>= 8.5 bps` mid jump, cuts the toxic side, keeps 1-tick queue priority.
-6. **Research** — `experiments/matrix_backtest/`: `matrix_engine.py` runs 4 strategies (`PURE_AS`, `PURE_GLFT`, `AS_GLFT_HYBRID`, `DEFENSIVE_GLFT_MATRIX`) with a strict rule: quote at tick `i`, fill only against tick `i+1`. `run_all_assets_benchmark.py` does 60/40 IS/OOS and writes `results_all_assets/*.csv` + `all_assets_matrix_summary.json`.
+The 02 track is separate: two daemon threads, each running its own `asyncio.run()` over a public and a private WS channel, `threading.Lock` around shared state, a synchronous 1 s decision loop with blocking REST, `Alo` post-only orders, LightGBM toxicity gate, and `RWARegimeClassifier` session widening.
+
+**There is no shared pricing kernel.** `05_lighter_mm/params.py` (`glft_half_bps`, `latency_half_bps`, `half_spread_bps`, `quote_pair`) is the pricing truth for the live 05 path. `shared/glft_engine/glft_solver.py` is a different implementation used only by `experiments/matrix_backtest/` and tests; the 02 daemon carries a third copy inside `hyperliquid_sndk_live.py`. Do not assume a change to one propagates.
 
 ## Key Directories
 
 | Path | Purpose |
 |---|---|
-| `01_crypto_altcoin_perp_mm/models/` | `vpin_gate.py` only — VPIN fuse + 5 s cooldown. No engine, no backtest. |
-| `02_rwa_tokenized_equity_mm/core/` | The live daemon (`hyperliquid_sndk_live.py`), the offline observer (`micro_optimizer.py`), the API-quota guard (`hyperliquid_quota_guard.py`), systemd units. |
-| `02_rwa_tokenized_equity_mm/models/` | `lgbm_toxicity_gate_SNDK.txt` (LightGBM text dump, real artifact). |
-| `02_rwa_tokenized_equity_mm/regime/` | US-session state machine used by the live loop. |
-| `02_rwa_tokenized_equity_mm/backtest/` | `sndk_real_fills_20261102.csv` — 247 real fills, 159 minutes, the only real accounting evidence in the repo. |
-| `03_dex_concentrated_lp_mm/hedging/` | Tick-range + delta-hedge math. Not wired to anything. |
-| `shared/` | `glft_engine`, `toxic_gate`, `sentinel`, `aggregator` (1 s snapshot compression for retraining exports). |
-| `experiments/matrix_backtest/` | Backtest engine, benchmark runners, committed OOS outputs. |
-| `audit_reports/` | 3 signed inspector reports (causality, fee stress, overfitting) — the project's QA gate. |
-| `kaggle_pipeline/` | Kaggle CPU kernel bridge + offline `A`/`k` calibration. |
-| `scripts/` | Data-lake ingestion and governance audit. |
-| `05_lighter_mm/` | Lighter research/execution skeleton: `lighter_client` (REST+WS, `BookKeeper` frame merge), `book_replay` (offline frame merge + data health), `recorder`, `screen`, `features`, `trainer`, `backtest`, `run_mm`, `signer`. |
+| `05_lighter_mm/lighter_client.py` | Venue registry `VENUES`, REST/WS client, `BookKeeper`, `BookSnapshot`, `parse_book`/`parse_trades`. The venue abstraction seam. |
+| `05_lighter_mm/params.py` | `SymbolParams` dataclass, GLFT/latency/fee pricing, `quote_pair`. Config load/save for `params/params.json`. |
+| `05_lighter_mm/features.py` | `FEATURES` list, `build`, `live_features`, recording loader. |
+| `05_lighter_mm/trainer.py`, `gbdt.py`, `toxicity.py`, `walkforward.py` | Direction models (y_up/y_down), the bundled numpy `StumpBooster`, toxicity gate training, rolling folds with purge. |
+| `05_lighter_mm/screen.py`, `mm_ev.py`, `readiness.py`, `live_shortlist.py` | Market screening, EV ranking, recording health, A/B/C grading. |
+| `05_lighter_mm/backtest.py`, `nt_backtest.py`, `cross_check.py` | Fill-model backtest, NautilusTrader-based backtest, cross-engine agreement check. |
+| `05_lighter_mm/run_mm.py`, `signer.py`, `flat.py` | Live/dry loop, order signing and cancelling, emergency flatten. |
+| `05_lighter_mm/recorder.py`, `book_replay.py`, `make_warmup.py`, `latency_probe.py`, `orders_probe.py`, `tail_probe.py` | Recorder, frame merge, warmup buffer, latency/order/tail probes. |
+| `shared/` | `glft_engine`, `toxic_gate` (causal features + label), `sentinel` (regime states), `aggregator`. Imported only by `experiments/` and `tests/`. |
+| `02_rwa_tokenized_equity_mm/core/` | Hyperliquid live daemon, offline observer, API-quota guard, systemd units. |
+| `experiments/matrix_backtest/` | 4-strategy OOS matrix; committed `results*/` are golden evidence. |
+| `audit_reports/` | Signed inspector reports (causality, fee stress, overfitting). The project's QA gate. |
+| `docs/sop/01..05` | Canonical operational pipeline: record → screen → train → deploy → walkforward. |
+| `artifacts/verify/` | Local scratch for audit probes and review notes. Not in git; safe to regenerate or prune. |
 
 ## Development Commands
 
 ```bash
-# tests (only requirement: pytest; stdlib only inside the tested modules)
-python -m pytest -q                 # 16 passed, ~1 s
+# tests (see Testing & QA for the numpy variant)
+cd GLFTmm && python -m pytest -q
 
-# live daemon (VPS shape: /opt/nautilus_cluster/venv/bin/python)
-export HL_AGENT_PRIVATE_KEY=...     # never inline a key
-python 02_rwa_tokenized_equity_mm/core/hyperliquid_sndk_live.py
+# record (read-only, no credentials needed)
+uv run --quiet --with websockets python 05_lighter_mm/recorder.py \
+  --venue rh --symbols-file 05_lighter_mm/candidates/rh.txt --minutes 1440
 
-# systemd
-systemctl restart hyperliquid-sndk.service hyperliquid-optimizer.service
+# replay health: frames, snapshots, crossed books, dropped frames
+python3 05_lighter_mm/book_replay.py --root data/raw --venue rh
 
-# Lighter pipeline (data/ and params/ are gitignored scratch; uv injects deps, no requirements.txt)
-uv run --with websockets python 05_lighter_mm/recorder.py --venue rh --symbols INTC,USO --minutes 60
-python 05_lighter_mm/book_replay.py --root data/raw --venue rh     # frames/snapshots/crossed/dropped
-uv run --with numpy python 05_lighter_mm/screen.py --venues rh,mainnet --recordings data/raw
+# screen → readiness → toxicity → shortlist
+python3 05_lighter_mm/screen.py --venues rh --recordings data/raw   # writes params/params.json
+python3 05_lighter_mm/readiness.py                      # writes /tmp/ml_readiness.json
+bash 05_lighter_mm/toxicity_all.sh
+python3 05_lighter_mm/live_shortlist.py --tox artifacts/toxicity_all/report.json --readiness /tmp/ml_readiness.json
 
-# research (Windows/WSL only: hardcodes W:\database and W:\GLFTmm)
+# train
+uv run --quiet --with pandas --with numpy python 05_lighter_mm/walkforward.py --venue rh --symbols INTC
+uv run --quiet --with pandas --with numpy python 05_lighter_mm/toxicity.py --venue rh \
+  --symbols INTC --horizons 1,5,15,30 --sessions "OVERNIGHT,PRE,POST,WEEKEND" \
+  --save-models artifacts/toxicity_models_nonrth
+
+# dry run, then live
+uv run --quiet --with websockets --with numpy --with pandas python 05_lighter_mm/run_mm.py \
+  --venue rh --symbols INTC --minutes 2 --tox-models artifacts/toxicity_models_nonrth --warmup warmup
+uv run --quiet --with websockets --with numpy --with pandas --with lighter-sdk \
+  python 05_lighter_mm/run_mm.py --venue rh --symbols INTC --live --max-order-usd 10.5
+
+# systemd (host layout /opt/lighter-mm, creds /root/.lighter-rh.env)
+install -m 644 05_lighter_mm/deploy/lighter-mm-intc.service /etc/systemd/system/
+systemctl enable --now lighter-mm-intc.service
+
+# research lake (Windows/WSL only, hardcodes W:\database)
 python scripts/ingest_90d_deep_lake.py
 python scripts/verify_lake_governance.py
 python experiments/matrix_backtest/run_all_assets_benchmark.py
 ```
 
-There is **no** `requirements.txt`, `pyproject.toml`, Dockerfile, Makefile, linter config, formatter config, or CI. Third-party imports actually used: `numpy`, `pandas`, `pyarrow` (via pandas), `lightgbm`, `websockets`, `pytz`, `eth_account`, `hyperliquid`, `pytest`. Verified local Python is 3.14.8; README claims 3.10+.
+`uv run --with <pkg>` is the only dependency mechanism. There is no `requirements.txt`, `pyproject.toml`, lockfile, Makefile, linter/formatter config, or CI.
 
 ## Code Conventions & Common Patterns
 
-- **Names**: `snake_case` functions/modules, `CapWords` classes, `UPPER_SNAKE` module constants, dataclasses for config (`GuardConfig`), `Enum` for state machines (`RefillState`).
-- **Units**: bps everywhere in strategy code; convert to price with `* 1e-4`. Exchange order math uses `Decimal` (`hyperliquid_quota_guard.py`); signal math uses `numpy`/`float`.
-- **Layout per business line**: `core/` live engines, `models/` gates + artifacts, `regime/` session machines, `backtest/` evidence. Shared math lives in `shared/<component>/`.
-- **Error handling**: per-iteration `try/except Exception` with `logger.error` and a neutral default (`return 0.0`, `return []`, `return False`); loops continue; sockets reconnect after `await asyncio.sleep(2)`. Nothing raises to the caller on the hot path. Failures degrade, never crash — which means **silent gate failure is the default failure mode** (e.g. model load except → `lgb_model = None` → toxicity always 0.0).
-- **Async pattern**: `asyncio.run()` inside `threading.Thread(daemon=True)`, one thread per data channel, shared state guarded by `threading.Lock`; the decision loop itself is sync with `time.sleep(1)` and blocking REST calls. Do not mix new `async` code into the sync loop without restructuring.
-- **State**: instance attributes on the bot object; no event bus, no actor framework (NautilusTrader is aspirational — not imported anywhere).
-- **Paths**: `/opt/nautilus_cluster/...` for runtime artifacts, `W:\...` for the lake. Both are deployment-specific; keep them out of `shared/`.
-- **Secrets**: env-only (`HL_AGENT_PRIVATE_KEY`, `OKX_API_KEY`, `OKX_SECRET_KEY`, `OKX_PASSPHRASE`) per `SECURITY.md`. Two live keys are still committed in `main` — see caveats below.
+- **Style split.** `05_lighter_mm/` is English-only, `from __future__ import annotations`, PEP-604 hints, flat modules with no `__init__.py`, and `sys.path.insert(0, os.path.dirname(...))` plus `# noqa: E402` for local imports. `shared/`, `02_*`, `03_*`, `experiments/` use Chinese comments and docstrings with English identifiers.
+- **Naming.** `snake_case` modules and functions, `CapWords` classes, `UPPER_SNAKE` module constants, dataclasses for config and payloads (`SymbolParams`, `Order`, `Market`, `BookSnapshot`), `Enum` only for state machines.
+- **Units.** bps everywhere in strategy code, converted to price with `* 1e-4`. Exchange order math uses `Decimal` (`hyperliquid_quota_guard.py`); signal math uses `float`/`numpy`.
+- **Entry points.** Every script exposes `main() -> int` and ends with `raise SystemExit(main())`. Flags over env vars for configuration; env vars are reserved for credentials.
+- **Error handling.** Per-iteration `try/except Exception` with `logger.error` and a neutral default; the hot path never raises. REST retries 4x with backoff, WS reconnects with backoff, cancel falls back to `cancel_all`, a missing model logs a warning and quotes without it. **Degrade, never crash** — which means silent gate failure is the default failure mode. Read logs when a gate misbehaves.
+- **Async.** 05 track is `asyncio` (one WS task plus an account task, blocking REST pushed through `asyncio.to_thread`). 02 track is threads with one `asyncio.run()` per channel. There is no event bus or actor framework.
+- **State.** Instance attributes on the bot object. Config arrives as `SymbolParams` objects loaded from `params/params.json` via `params.load()`; there is no dependency-injection container.
+- **Model artifacts** are diffable plain text/JSON (numpy booster JSON, LightGBM text dumps), not pickles.
 
 ## Important Files
 
 | File | Why it matters |
 |---|---|
-| `02_rwa_tokenized_equity_mm/core/hyperliquid_sndk_live.py` | The only executable strategy. All live tuning (`MAKER_FEE_BPS=1.5`, `MIN_SPREAD_BPS=8.0`, `Q_MAX=0.05`, `ORDER_NOTIONAL_USD=11.8`, 8.5 bps kill, 0.60 toxic threshold) lives in module constants at lines 45–57. |
-| `shared/glft_engine/glft_solver.py` | Pricing truth. `compute_reservation_price`, `compute_optimal_spreads`. |
-| `shared/toxic_gate/causal_features.py` | Feature + label definition; the anti-lookahead contract. |
-| `shared/sentinel/market_regime_sentinel.py` | Dynamic spread hurdle formula `max(base, 2.5·fees + α·vol + β·toxic)` and the 4-state gate. |
-| `02_rwa_tokenized_equity_mm/models/lgbm_toxicity_gate_SNDK.txt` | 30 trees × 7 leaves, 4 features `px_rel sz vol_10 side_buy`, `binary sigmoid`. |
-| `experiments/matrix_backtest/matrix_engine.py` | Fill semantics (i quotes / i+1 fills) that every audit depends on. |
-| `audit_reports/*.md` | What the project claims to have proven; cite these rather than re-deriving. |
-| `CHANGELOG.md` | P0–P4 history incl. the "model was online but not loaded" incident. |
+| `05_lighter_mm/params.py` | Pricing truth for the live path: `glft_half_bps`, `latency_half_bps`, `half_spread_bps`, `quote_pair`, `SymbolParams`. |
+| `05_lighter_mm/run_mm.py` | The live/dry loop and every gate. Constants at the top (`DRIFT_KILL_BPS`, `STALE_FEED_MS`, `VPIN_CUT`). |
+| `05_lighter_mm/lighter_client.py` | `VENUES` registry and the only correct place to parse venue frames. |
+| `05_lighter_mm/features.py` | `FEATURES` and the label definition. Changing features invalidates every trained model. |
+| `05_lighter_mm/book_replay.py` | The single sanctioned way to turn recorded frames into a book. |
+| `05_lighter_mm/deploy/lighter-mm-intc.service` | The live rh:INTC unit: flags, credentials path, restart policy, `ExecStopPost` flatten. |
+| `params/params.json`, `params/ml_params.json` | Generated config, gitignored. `params.json` is read by `run_mm`, `backtest`, `mm_ev`, `nt_backtest`, `trainer`. `ml_params.json` is written by `walkforward.py` and read by nobody. |
+| `shared/toxic_gate/causal_features.py` | The anti-lookahead contract: rolling OFI, rolling vol, label `\|fwd 10-tick return\| > 5 bps`. |
+| `shared/sentinel/market_regime_sentinel.py` | Four-state regime gate and dynamic spread hurdle. |
+| `experiments/matrix_backtest/matrix_engine.py` | Fill semantics every audit depends on: quote at tick `i`, fill only at tick `i+1`. |
+| `audit_reports/*.md` | What the project claims to have proven. Cite these instead of re-deriving. |
+| `docs/sop/01..05-*.md` | The canonical operational pipeline, with the pitfalls hit on the way. |
+| `05_lighter_mm/measurements/` | Committed evidence snapshots (latency, tail cancel, NT results, walkforward summary). |
 
 ## Runtime/Tooling Preferences
 
-- Python 3.10+ (venv per host); `lightgbm` needed only for the live gate, `pandas`/`numpy` for research, `pytest` for everything.
-- Model artifacts are plain-text LightGBM boosters loaded with `lgb.Booster(model_file=...)`, not pickled — keep them diffable.
-- Windows/WSL is the research environment (`W:\database`, `sys.path.insert(0, r"W:\GLFTmm")` in both benchmark entry points); Linux/systemd is the trading environment. Porting to Linux research requires replacing those two path constants — there is no config indirection.
-- Live host layout is duplicated from repo to `/opt/nautilus_cluster/` and **not** synced automatically: the repo copy of the model is `02_.../models/`, the live path is `/opt/nautilus_cluster/models_v2/`. Editing the repo model does nothing until copied.
+- **uv only.** Dependencies are injected per invocation: `uv run --quiet --with numpy --with pandas ...`. Python 3.11+ expected (`README.md`), local interpreter is 3.14.8, uv-managed 3.12.15 in use. Nothing is pinned, so each `uv run` resolves the latest release.
+- Third-party imports actually in use: `numpy`, `pandas`, `pyarrow`, `lightgbm`, `websockets`, `lighter-sdk`, `nautilus_trader`, `pytz`, `eth_account`, `hyperliquid`, `pytest`. The 05 track ships its own numpy GBDT (`gbdt.StumpBooster`) to avoid the scipy dependency; `lightgbm` is optional there and required only by the 02 gate.
+- **Two host environments.** Windows/WSL is the research environment (`W:\database` hardcoded in `scripts/ingest_90d_deep_lake.py` and `shared/toxic_gate/causal_features.py`). Linux/systemd is the trading environment (`/opt/lighter-mm`, `/opt/nautilus_cluster`). There is no config indirection, so a host change means editing constants.
+- The live host runs a **copy** of the repo at `/opt/lighter-mm`. Editing the repo does not change the running bot until the copy is refreshed and the unit restarted.
+- **Credentials are env-only.** `LIGHTER_ACCOUNT_INDEX`, `LIGHTER_API_KEY_INDEX`, `LIGHTER_API_PRIVATE_KEY` live in `/root/.lighter-rh.env` (mode 600) and are injected via `EnvironmentFile=`. Probes use `LH_ACCOUNT`, `LH_KEY_IDX`, `LH_KEY`. Never commit keys, mnemonics, account indexes, or VPS public IPs.
+- Live trading flags are tuned in the systemd unit, not in code: `--max-order-usd 10.5 --q-max-usd 10.5 --max-loss-usd 4 --simple-requote --inside-ticks 1 --requote-min-ms 2500 --tox-gate-ms 1500`.
 
 ## Testing & QA
 
-- Framework: `pytest`, 8 tests, no fixtures/deps beyond stdlib + pytest. Coverage: fee floor computation, 4 regime states, depth/toxicity halts, 1 s aggregator, Kaggle bridge metadata + offline calibration.
-- **Untested**: `glft_solver` numeric output, `vpin_gate`, `matrix_engine` fills, `hyperliquid_sndk_live` inference path, `hyperliquid_quota_guard` watchdogs. Changing pricing math or the live loop has no safety net — validate with the backtest matrix or a paper run.
-- QA gates that do exist:
-  - Anti-lookahead: quote at `i`, fill at `i+1`; no `bfill`; enforced by `audit_reports/OMP_INSPECTOR_01_CAUSALITY_REPORT.md`.
-  - Fee endogeneity: quote must clear `2.5 ×` round-trip fee or it is not placed (`OMP_INSPECTOR_02`).
-  - Overfitting: 500× block bootstrap on CORE before accepting a parameter; a change that cannot beat OOS is recorded as "没有改进/过拟合" and **rejected**, not shipped.
-- Backtest result directories are committed intentionally (`experiments/matrix_backtest/results*`); treat them as golden evidence, not scratch output.
+- **Framework:** plain pytest. 7 files in `tests/`, 40 test functions, no `conftest.py`, no `parametrize`, only `tmp_path` as a fixture. All tests are synthetic and self-contained: no network, no API keys, no `data/`, `artifacts/`, or `params/` reads, under two seconds.
+- **Run from the repo root.** `python -m pytest` (not the bare `pytest` script) so the `shared` and `kaggle_pipeline` namespace imports resolve.
+  - `cd GLFTmm && python -m pytest -q` → 30 passed, 1 skipped (`tests/test_lighter_walkforward.py` skips without numpy).
+  - `uv run --quiet --with numpy --with pandas --with pytest python -m pytest -q` → 40 passed.
+- Per-file coverage: `test_lighter_book_replay.py` (frame merge semantics), `test_lighter_regime.py` (session boundaries), `test_lighter_stats.py` (quantile, sigma, VPIN bucket, latency), `test_lighter_walkforward.py` (fold/purge construction plus `nt_backtest.queue_filter`), `test_regime_sentinel.py` (sentinel states, aggregator), `test_kaggle_bridge.py` (bridge metadata and offline calibration), `test_dialogue_masking.py` (secret masking in the export scripts).
+- **Untested:** the live loop and signer, `screen.py`/`readiness.py`, `matrix_engine` fill numerics, and the `shared/glft_engine` output. Changes to pricing or the live loop have no safety net: validate against the backtest matrix or a dry run.
+- **Standing QA gates.** Anti-lookahead: quote at `i`, fill at `i+1`, no `bfill`, no same-bar reuse (`audit_reports/OMP_INSPECTOR_01_CAUSALITY_REPORT.md`). Fee endogeneity: the quote must clear the round-trip fee hurdle (`OMP_INSPECTOR_02`). Overfitting: per-symbol params, 500x block bootstrap, and the `usable` gate (at least 75% of folds with precision >= 0.45, cut rate <= 0.35, AUC >= 0.55). A change that cannot beat OOS is recorded as no improvement and rejected, not shipped.
 
 ## Caveats for Automated Edits
 
-1. **Verify the claim against code.** README/CHANGELOG describe features that are absent (no Lighter adapter, no VPIN in the live loop, no trainer that produces `lgbm_toxicity_gate_SNDK.txt`, no NautilusTrader).
-2. **Live model feature vector is hand-built and out of distribution**: `predict_toxicity()` feeds `[px_rel, 0.010, sigma, side_buy]` while the booster was trained with `sz` constant (`feature_infos` = `none`). Any change to features must be mirrored in the trained artifact.
-3. **The label is direction-agnostic** (`|future_ret| > 5 bps`) although the live loop treats the output as `P(toxic_down)` / `P(toxic_up)` per side. Do not assume the sign of the prediction means direction.
-4. **Committed live credentials** still exist on `main`: `kaggle_pipeline/kaggle_trainer_bridge.py` (Kaggle key) and `scripts/ingest_90d_deep_lake.py` (CryptoHFTData key). Rotate, then replace with env reads — do not "fix" by adding them to `.gitignore`.
-5. **A Lighter WS book frame is not a book.** `subscribed/order_book` is the full book; `update/order_book` carries only changed levels with ABSOLUTE sizes (`0` = removed). Always merge through `lighter_client.BookKeeper` / `book_replay.iter_books()`; reading `b[0][0]` off a delta frame inflates the measured spread 2-4x (that mistake invalidated the first ANALYSIS numbers and its 21 models).
-6. **Fees are 0 on Lighter venues**, so `fee_maker_bps*2.0` collapses to 0 and the spread floor degenerates to `min_spread_bps/2`; adding a venue means adding an explicit latency-risk term, not just reusing `MIN_SPREAD_BPS`.
+1. **A Lighter WS frame is not a book.** `subscribed/order_book` is the full book; `update/order_book` carries only changed levels with absolute sizes (`0` removes a level). Always merge through `BookKeeper` or `book_replay.iter_books()`. Reading `b[0][0]` off a delta frame inflates the measured spread 2-4x, which invalidated the first batch of models.
+2. **Fees are 0 on both Lighter deployments**, so the fee term collapses and the spread floor degenerates to `half_floor_bps` or the tick. Adding a venue means adding an explicit latency-risk term, not reusing the existing floor.
+3. **Every trained toxicity model currently reports `usable=false`.** The live gate runs without a model unless `--tox-models` points at a directory with a passing model. Expect the gate to be inert.
+4. **`params/ml_params.json` is write-only.** `walkforward.py` produces it and nothing reads it. Do not wire the live loop to it without deciding the schema first.
+5. **`run_mm.py` defaults `--tox-models` to `artifacts/toxicity_models`** while the deployed unit points at `artifacts/toxicity_models_nonrth`. They are different training runs; pick deliberately.
+6. **Committed credentials still exist on `main`**: `kaggle_pipeline/kaggle_trainer_bridge.py:16` and `scripts/ingest_90d_deep_lake.py:23`. Rotate them, then replace the literals with env reads. Do not "fix" this by adding paths to `.gitignore`.
+7. **`.gitignore` covers `data/`, `params/`, `artifacts/`, `*.log`, `.env`.** So `params/params.json` and all artifacts are local only and regenerate from `screen.py` and the training pipeline. Committed evidence lives in `05_lighter_mm/measurements/`, `experiments/matrix_backtest/results*/`, `warmup/`, and `docs/dialogue/`.
+8. **The 02 live path is not wired to `shared/`.** `hyperliquid_sndk_live.py` defines its own solver, its own regime classifier, and its own feature vector, and the hand-built inference vector does not match the trained booster's feature list. Do not "fix" that silently.
