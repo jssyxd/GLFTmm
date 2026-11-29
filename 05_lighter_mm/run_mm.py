@@ -664,7 +664,7 @@ def main() -> int:
                     help="tick = touch + inside_ticks; ratio = alpha of the venue spread")
     ap.add_argument("--alpha", type=float, default=0.33,
                     help="ratio mode: quote at alpha*venue_spread inside each touch")
-    ap.add_argument("--spread-filter-mult", type=float, default=1.5,
+    ap.add_argument("--spread-filter-mult", type=float, default=0.0,
                     help="skip quoting when venue spread < mult x its recent median (0=off)")
     ap.add_argument("--inside-ticks", type=int, default=1,
                     help="price improvement inside the spread (0 = sit at the touch)")
