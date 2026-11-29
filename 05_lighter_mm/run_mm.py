@@ -702,6 +702,7 @@ def main() -> int:
                     help="live kill switch: stop and cancel when equity drops by this much")
     ap.add_argument("--tox-log", default="", help="dir for per-print gate decisions (jsonl)")
     ap.add_argument("--order-log", default="", help="dir for order events (jsonl)")
+    ap.add_argument("--fill-log", default="", help="dir for inferred fills (position deltas, jsonl)")
     ap.add_argument("--tox-debug", type=int, default=0,
                     help="dump the first N gate evaluations (features + p) to data/run")
     ap.add_argument("--no-tox", action="store_true", help="disable the toxicity gate (and its imports)")
@@ -788,8 +789,19 @@ def main() -> int:
                 if abs(new_inv - st.inv) > 1e-12:
                     # the venue exposes no fill tape to a public key: approximate traded
                     # volume from the 2 s position delta (both fills and partial closes)
-                    st.stats["vol_base"] += abs(new_inv - st.inv)
+                    delta = new_inv - st.inv
+                    st.stats["vol_base"] += abs(delta)
                     st.stats["fill_events"] += 1
+                    if self.args.fill_log:
+                        try:
+                            os.makedirs(self.args.fill_log, exist_ok=True)
+                            with open(os.path.join(self.args.fill_log, f"{st.p.venue}.jsonl"), "a") as fh:
+                                fh.write(json.dumps({"ts": int(time.time() * 1000),
+                                                     "venue": st.p.venue, "symbol": st.p.symbol,
+                                                     "delta": delta, "inv_after": new_inv,
+                                                     "mid": st.last_mid}) + "\n")
+                        except Exception:
+                            pass
                 st.inv = new_inv
                 st.equity = snap["equity"]
             mm.live_equity = snap["equity"]
