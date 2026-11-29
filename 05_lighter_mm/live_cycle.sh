@@ -26,7 +26,9 @@ for sym in QQQ NVDA INTC; do
       --minutes "$LEG_MIN" --live \
       --max-order-usd "$MAX_ORDER_USD" --q-max-usd "$Q_MAX_USD" --max-loss-usd "$MAX_LOSS_USD" \
       --simple-requote --inside-ticks "$INSIDE_TICKS" --requote-min-ms "$REQUOTE_MS" \
-      --tox-gate-ms 1500 --tox-models "$TOX" --warmup "$WARMUP" >> "$log" 2>&1
+      --tox-gate-ms 1500 --tox-models "$TOX" --warmup "$WARMUP" \
+      --tox-log /opt/lighter-mm/data/telemetry/tox \
+      --order-log /opt/lighter-mm/data/telemetry/orders >> "$log" 2>&1
   # hard flat: cancel-all + reduce-only IOC, whatever the exit reason
   "$UV" run --quiet --with lighter-sdk python 05_lighter_mm/flat.py rh "$sym" >> "$log" 2>&1
 done
