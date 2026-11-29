@@ -375,6 +375,17 @@ class MarketMaker:
             st.stats["tox_errors"] += 1
             return
         st.stats["tox_checks"] += 1
+        if self.args.tox_log:
+            try:
+                os.makedirs(self.args.tox_log, exist_ok=True)
+                rec = {"ts": now_ms, "venue": st.p.venue, "symbol": st.p.symbol,
+                       "p": round(p, 6), "thr": round(st.tox_thr, 6),
+                       "decision": "block" if p >= st.tox_thr else "allow"}
+                rec.update({k: (round(v, 6) if isinstance(v, float) else v) for k, v in row.items()})
+                with open(os.path.join(self.args.tox_log, f"{st.p.venue}.jsonl"), "a") as fh:
+                    fh.write(json.dumps(rec) + "\n")
+            except Exception:
+                log.exception("tox log write failed")
         if self.args.tox_debug and st.stats["tox_checks"] <= self.args.tox_debug:
             try:
                 with open(os.path.join("data", "run", f"tox_debug_{st.p.venue}.jsonl"), "a") as fh:
@@ -492,6 +503,19 @@ class MarketMaker:
                      q["half_bps"], q["bid"], q["ask"], eq,
                      st.stats["fill_buy"], st.stats["fill_sell"])
 
+    def _log_order(self, st: SymbolState, side: str, action: str, price: float | None,
+                   size: float | None, reason: str = "") -> None:
+        if not self.args.order_log:
+            return
+        try:
+            os.makedirs(self.args.order_log, exist_ok=True)
+            with open(os.path.join(self.args.order_log, f"{st.p.venue}.jsonl"), "a") as fh:
+                fh.write(json.dumps({"ts": int(time.time() * 1000), "venue": st.p.venue,
+                                     "symbol": st.p.symbol, "side": side, "action": action,
+                                     "price": price, "size": size, "reason": reason}) + "\n")
+        except Exception:
+            pass
+
     async def reconcile(self, st: SymbolState, side: str, price: float, size: float, now_ms: int) -> None:
         p = st.p
         cur = st.orders.get(side)
@@ -515,6 +539,7 @@ class MarketMaker:
                 try:
                     if self.args.simple_requote:
                         await self.signer.cancel_all(p.market_id)
+                        self._log_order(st, side, "cancel_all", None, None, "side_off")
                         st.orders.clear()
                         st.stats["cancel_all"] += 1
                     else:
@@ -555,6 +580,7 @@ class MarketMaker:
                   client_id=int(time.time() * 1000) % 2**31,
                   meta={"price_decimals": p.price_decimals, "size_decimals": p.size_decimals})
         await self.signer.place(o)
+        self._log_order(st, side, "place", price, size, "quote")
         st.orders[side] = o
         st.last_requote_ms[side] = now_ms
         st.stats[f"place_{side}"] += 1
@@ -674,6 +700,8 @@ def main() -> int:
                     help="cancel_all + replace instead of per-order cancel (SDK 1.0 hides order ids)")
     ap.add_argument("--max-loss-usd", type=float, default=3.0,
                     help="live kill switch: stop and cancel when equity drops by this much")
+    ap.add_argument("--tox-log", default="", help="dir for per-print gate decisions (jsonl)")
+    ap.add_argument("--order-log", default="", help="dir for order events (jsonl)")
     ap.add_argument("--tox-debug", type=int, default=0,
                     help="dump the first N gate evaluations (features + p) to data/run")
     ap.add_argument("--no-tox", action="store_true", help="disable the toxicity gate (and its imports)")
