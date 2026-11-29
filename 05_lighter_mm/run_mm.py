@@ -363,7 +363,7 @@ class MarketMaker:
         # warm-up guard: the 30/60 s windows need >=60 s of merged books.  On a short or
         # freshly re-synced buffer the same print yields p ~10x higher (observed 0.074 vs
         # 0.007 at one timestamp), i.e. a false trigger; skip until the buffer is warm.
-        if len(st.books) < 200 or (st.books[-1]["ts"] - st.books[0]["ts"]) < 60_000:
+        if len(st.books) < 30 or (st.books[-1]["ts"] - st.books[0]["ts"]) < 60_000:
             st.stats["tox_warmup_skips"] += 1
             return
         row = live_row(list(st.books), list(st.trades), st.p.symbol, now_ms)
