@@ -1,5 +1,13 @@
 # GLFTmm → Lighter / Robinhood-Chain 做市研究仓
 
+> **分支：Lighter 主网线（`lighter`）**
+> 本分支只保留 Lighter **主网**（chain 304）的做市线：代码在 `05_lighter_mm/`，
+> 标的清单 `05_lighter_mm/candidates/mainnet_{a,b}.txt`，预热缓冲 `warmup/mainnet/`，
+> 部署单元 `05_lighter_mm/deploy/lighter-mm-{dry,intc}.service`（`--venue mainnet`，
+> mainnet-standard 档：maker 0 ms / cancel 300 ms）。
+> Lighter-on-Robinhood 线见 `lrh` 分支；Hyperliquid 线见 `hyperliquid`；OKX 线见 `okx`；
+> 全部合在一起的主线在 `main`。凭证与部署见 `SECURITY.md` 与 `docs/sop/`。
+
 本仓库是**可复现的做市研究流水线**：录制 → 筛选 → 训练 → 部署 → 市场状态与滚动验证。
 代码在 `05_lighter_mm/`；证据在 `05_lighter_mm/ANALYSIS.md`、`05_lighter_mm/measurements/`、
 `artifacts/`（不入库）；对话记录在 `docs/dialogue/`。

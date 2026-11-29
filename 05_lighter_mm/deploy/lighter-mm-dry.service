@@ -1,5 +1,5 @@
 [Unit]
-Description=Lighter MM dry-run with toxicity gate (RH equities: QQQ NVDA INTC)
+Description=Lighter MM dry-run with toxicity gate (Lighter mainnet perps: VARIATIONAL CRV MORPHO)
 Documentation=file:///opt/lighter-mm/05_lighter_mm/README.md
 After=network-online.target
 Wants=network-online.target
@@ -8,8 +8,11 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=/opt/lighter-mm
 # one process only: the VPS has ~960 MB and the collector already uses ~700 MB
+# venue mainnet = Lighter mainnet (chain 304); the RH chain is the `lrh` branch.
+# symbols are the mainnet candidates that passed the screen gates (see candidates/mainnet_*.txt):
+# VARIATIONAL is the only one graded TRADEABLE; CRV / MORPHO are the tightest spreads.
 ExecStart=/root/.local/bin/uv run --quiet --with websockets --with numpy --with pandas \
-    python 05_lighter_mm/run_mm.py --venue rh --symbols QQQ,NVDA,INTC \
+    python 05_lighter_mm/run_mm.py --venue mainnet --symbols VARIATIONAL,CRV,MORPHO \
     --minutes 240 --tox-gate-ms 1500
 Restart=on-failure
 RestartSec=30

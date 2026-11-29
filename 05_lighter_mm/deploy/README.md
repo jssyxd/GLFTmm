@@ -1,7 +1,10 @@
 # deploy/ — VPS 运行单元（dry-run 默认，live 需人工确认）
 
-本目录放 `systemd` 单元模板，目标机为交易 VPS（`vps-trade`，1 vCPU / 960 MB）。
+本目录放 `systemd` 单元模板，目标机为交易 VPS（`vps-evoxt`，1 vCPU / 960 MB）。
 **默认是 dry-run**：`run_mm.py` 不带 `--live` 只做纸面成交，不发送任何真实订单。
+
+本分支是 **Lighter 主网线**（`--venue mainnet`，chain 304）。
+Robinhood 链的单元（`--venue rh`，`/root/.lighter-rh.env`）在 `lrh` 分支。
 
 ## 安装（dry-run）
 
@@ -15,9 +18,9 @@ journalctl -u lighter-mm-dry.service -f
 
 ## 切到 live（不要在没有确认的情况下执行）
 
-1. `/root/.lighter.env`（权限 600）写入：
+1. `/root/.lighter-mainnet.env`（权限 600）写入：
    `LIGHTER_ACCOUNT_INDEX` / `LIGHTER_API_KEY_INDEX` / `LIGHTER_API_PRIVATE_KEY`
-2. 单元里加 `EnvironmentFile=/root/.lighter.env`，`ExecStart` 追加 `--live`。
+2. 单元里加 `EnvironmentFile=/root/.lighter-mainnet.env`，`ExecStart` 追加 `--live`。
 3. 先只跑 **一个标的、`--minutes 5`、`--max-order-usd 12`**，核对：订单回报是否与 `orders` 推送一致、
    撤单是否 < 350 ms、库存是否被 `q_max_usd` 卡住。
 4. 确认后再扩展到 3 个标的；`MemoryMax=380M` 与 `nt-collector` 共存时不要取消。

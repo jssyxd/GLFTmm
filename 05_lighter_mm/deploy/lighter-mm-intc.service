@@ -1,5 +1,5 @@
 [Unit]
-Description=Lighter MM live rh:INTC (toxicity gate, 1-tick price improvement)
+Description=Lighter MM live mainnet:BOT (toxicity gate, 1-tick price improvement)
 Documentation=file:///opt/lighter-mm/05_lighter_mm/README.md
 After=network-online.target
 Wants=network-online.target
@@ -7,26 +7,29 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/lighter-mm
-EnvironmentFile=/root/.lighter-rh.env
+EnvironmentFile=/root/.lighter-mainnet.env
+# venue mainnet = Lighter mainnet (chain 304); the RH chain (rh:INTC) is the `lrh` branch.
+# BOT is the only mainnet symbol that has both a trained toxicity gate
+# (artifacts/toxicity_models/mainnet_BOT_*.json) and a warmup buffer (warmup/mainnet/BOT.jsonl).
 ExecStart=/root/.local/bin/uv run --quiet --with websockets --with numpy --with pandas --with lighter-sdk \
-    python 05_lighter_mm/run_mm.py --venue rh --symbols INTC \
+    python 05_lighter_mm/run_mm.py --venue mainnet --symbols BOT \
     --minutes 1440 --live \
     --max-order-usd 10.5 --q-max-usd 10.5 --max-loss-usd 4 \
     --simple-requote --inside-ticks 1 --requote-min-ms 2000 \
     --tox-gate-ms 1500 \
-    --tox-models /opt/lighter-mm/artifacts/toxicity_models_nonrth \
+    --tox-models /opt/lighter-mm/artifacts/toxicity_models \
     --warmup /opt/lighter-mm/warmup
 # restart on any crash; the run loop reconnects the WS internally, this covers the rest
 Restart=always
 RestartSec=20
 # never leave inventory behind, whatever the stop reason
-ExecStopPost=/root/.local/bin/uv run --quiet --with lighter-sdk python 05_lighter_mm/flat.py rh INTC
+ExecStopPost=/root/.local/bin/uv run --quiet --with lighter-sdk python 05_lighter_mm/flat.py mainnet BOT
 TimeoutStopSec=40
 # one MM process only on a 960 MB box (the collector + this must coexist)
 MemoryMax=420M
 
-StandardOutput=append:/opt/lighter-mm/data/live/intc_service.log
-StandardError=append:/opt/lighter-mm/data/live/intc_service.log
+StandardOutput=append:/opt/lighter-mm/data/live/mainnet_service.log
+StandardError=append:/opt/lighter-mm/data/live/mainnet_service.log
 
 [Install]
 WantedBy=multi-user.target
