@@ -1,5 +1,11 @@
 # GLFTmm → Lighter / Robinhood-Chain 做市研究仓
 
+> **分支：OKX 线（`okx`）**
+> 本分支只保留 OKX / 中心化交易所永续线：代码在 `01_crypto_altcoin_perp_mm/`，
+> 回测矩阵与结果在 `experiments/matrix_backtest/`（WOO / CORE / CHZ / LTC）。
+> Lighter / Lighter-on-Robinhood 线见 `lrh` 与 `lighter` 分支；Hyperliquid 线见
+> `hyperliquid` 分支；全部合在一起的主线在 `main`。凭证与部署见 `SECURITY.md` 与 `docs/sop/`。
+
 本仓库是**可复现的做市研究流水线**：录制 → 筛选 → 训练 → 部署 → 市场状态与滚动验证。
 代码在 `05_lighter_mm/`；证据在 `05_lighter_mm/ANALYSIS.md`、`05_lighter_mm/measurements/`、
 `artifacts/`（不入库）；对话记录在 `docs/dialogue/`。
