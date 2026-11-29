@@ -762,6 +762,9 @@ def main() -> int:
 
     if a.warmup:
         load_warmup(states, a.warmup, a.venue)
+    for d in (a.tox_log, a.order_log, a.fill_log):
+        if d:
+            os.makedirs(d, exist_ok=True)
 
     account_index = int(os.environ.get("LIGHTER_ACCOUNT_INDEX", "0") or 0)
     rest_base = VENUES[a.venue]["rest"]
