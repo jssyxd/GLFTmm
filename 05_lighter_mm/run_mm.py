@@ -134,6 +134,7 @@ class SymbolState:
         self.created_ms = int(time.time() * 1000)
         self.tox_events = []
         self.equity = None
+        self.spread_hist: deque = deque(maxlen=4000)   # (ts, spread_bps), sampled 1/s
 
     # ---- model ---------------------------------------------------------
     def load_models(self, artifacts: str) -> None:
@@ -439,6 +440,19 @@ class MarketMaker:
             await self.flatten(st, "toxicity")
             return
 
+        # 4c. venue-spread regime filter: only quote when the observed spread is wide
+        # enough relative to its own recent median.  A compressed spread means we are
+        # behind faster makers -> fills would be pure adverse selection.
+        spread_bps = (ba - bb) / mid * 1e4
+        if not st.spread_hist or now_ms - st.spread_hist[-1][0] >= 900:
+            st.spread_hist.append((now_ms, spread_bps))
+        if self.args.spread_filter_mult > 0 and len(st.spread_hist) >= 60:
+            med = float(np.median([x[1] for x in st.spread_hist]))
+            if spread_bps < self.args.spread_filter_mult * med:
+                st.stats["spread_skips"] += 1
+                await self.flatten(st, "spread_filter")
+                return
+
         # 5. features + toxicity
         row = F.live_features(p.symbol, now_ms, list(st.books), list(st.trades))
         if not row:
@@ -449,6 +463,15 @@ class MarketMaker:
         inv_usd = st.inv * mid
         q = P.quote_pair(p, mid, inv_usd, sigma, p_up, p_down, sess.spread_mult, bb, ba,
                      inside_ticks=self.args.inside_ticks)
+        if self.args.spread_mode == "ratio" and ba > bb:
+            # quote at alpha of the venue spread from each touch (still post-only) instead
+            # of a fixed tick inside; on a 4 bps market one tick is noise, alpha is not
+            sp = ba - bb
+            bid_r = p.round_price(bb + self.args.alpha * sp, "bid")
+            ask_r = p.round_price(ba - self.args.alpha * sp, "ask")
+            if 0 < bid_r < ask_r:
+                q["bid"], q["ask"] = bid_r, ask_r
+                st.stats["ratio_quotes"] += 1
 
         # 6. inventory hard box + cooldown
         cooling = {s: (now_ms - st.last_fill_ms[s]) < p.cooldown_s * 1000 for s in ("buy", "sell")}
@@ -635,6 +658,12 @@ def main() -> int:
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--tox-models", default="", help="override the toxicity model dir")
     ap.add_argument("--warmup", default="", help="dir with recorded merged books/prints to seed buffers")
+    ap.add_argument("--spread-mode", choices=["tick", "ratio"], default="tick",
+                    help="tick = touch + inside_ticks; ratio = alpha of the venue spread")
+    ap.add_argument("--alpha", type=float, default=0.33,
+                    help="ratio mode: quote at alpha*venue_spread inside each touch")
+    ap.add_argument("--spread-filter-mult", type=float, default=1.5,
+                    help="skip quoting when venue spread < mult x its recent median (0=off)")
     ap.add_argument("--inside-ticks", type=int, default=1,
                     help="price improvement inside the spread (0 = sit at the touch)")
     ap.add_argument("--q-max-usd", type=float, default=0.0,
