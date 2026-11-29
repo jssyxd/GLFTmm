@@ -5,7 +5,7 @@
 
 ---
 
-## 1. 状态定义（`regime.py`）
+## 1. 状态定义（`05_lighter_mm/regime.py`）
 
 时间基准：America/New_York（自动处理 EST/EDT 与假日、提前收盘）。
 
@@ -74,7 +74,7 @@ python3 05_lighter_mm/cross_check.py
 解读规则：
 
 - `touch` = 上界（触碰即成交），`through` + `queue_filter` = 下界（穿过才成交）。
-- 两者差距 70–96 %（`ANALYSIS.md` §6）：**只能给区间，不能给单点**。
+- 两者差距 70–96 %（`05_lighter_mm/ANALYSIS.md` §6）：**只能给区间，不能给单点**。
 - NT 回报与自有回放的差异 >容差就视为 bug，先修再谈收益。
 - 绝对成交率不可信（逐笔是抽样，见 SOP-01）；只用同向相对比较。
 
@@ -82,7 +82,7 @@ python3 05_lighter_mm/cross_check.py
 
 ## 4. 与实盘的闭环
 
-每一腿实盘结束后，用 `leg_summary.py`（账户 collateral 边界）得到：
+每一腿实盘结束后，用 `05_lighter_mm/leg_summary.py`（账户 collateral 边界）得到：
 
 ```
 leg  start  end  pnl  fills  vol$  turn/h$  x本金  cut%  flatten
@@ -114,7 +114,7 @@ leg  start  end  pnl  fills  vol$  turn/h$  x本金  cut%  flatten
 
 - [ ] fold 的 train/test 时间不重叠，且每个 fold 都在连续段内
 - [ ] 报告含 per-fold AUC、cut、填充率区间、PnL 区间
-- [ ] 两个引擎的差异有书面解释（`artifacts/verify/`）
+- [ ] 两个引擎的差异有书面解释（`audit_reports/`）
 - [ ] 会话分桶报告（PRE/RTH/POST/OFF）齐全
 - [ ] 实盘 legs 的 `cut` 与离线 `pass_rate` 同量级
 - [ ] 每 ≥3 个同类会话重训一次，旧模型归档可回滚
@@ -123,7 +123,7 @@ leg  start  end  pnl  fills  vol$  turn/h$  x本金  cut%  flatten
 
 ## 7. 换交易所
 
-`regime.py` 的会话表按新所的交易时钟替换（例如 24/7 所可保留 CONT_24_7，但把
+`05_lighter_mm/regime.py` 的会话表按新所的交易时钟替换（例如 24/7 所可保留 CONT_24_7，但把
 US 股市的锚点只用于“信息环境”分桶）。切段、purge、双引擎对账与阈值纪律不变。
 
 新增一家所的验收：同一套 fold 逻辑在该所能跑通，且 `cross_check` 两引擎差异可解释。

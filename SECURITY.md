@@ -1,5 +1,7 @@
 # SECURITY — 凭证泄露处置（必读）
 
+> 本文件是**事实记录**；逐个凭证的轮换步骤见 `docs/SECURITY-RUNBOOK.md`。
+
 ## 事实
 
 2026-11-09 审计发现：以下**活的交易凭证**曾以明文提交进本仓库历史：
@@ -15,6 +17,11 @@
 **当前工作树已清零**（明文替换为 `<*_FROM_ENV>` 占位符）。但 **git 历史仍含这些字符串** ——
 删除文件或改写当前内容**不能**使已泄露的凭证恢复安全。
 
+> **`tree-twin` 分支已删除**，上表里 `core/legacy/*`、`scripts/buy_quota.py`、
+> `scripts/smoke_test_ws_engine.py`、`.herd-swarm/decisions.md` 这些路径在**任何现存分支上都不存在**。
+> 它们保留在表里是**审计记录**（说明凭证曾经泄漏在哪里），不是待补的引用。
+> `04_preipo_cross_arb/check_branch_purity.py` 同理：该目录从未进入本仓。
+
 ## 必须执行（按顺序，由账户持有人操作）
 
 1. **立刻轮换 HL API agent**：在 Hyperliquid 前端作废 `0x4956aD…9da7c` 这个 agent 授权，重新生成新 agent。
@@ -27,7 +34,7 @@
 
 - 所有凭证从环境变量读取：`HL_AGENT_PRIVATE_KEY` / `OKX_API_KEY` / `OKX_SECRET_KEY` / `OKX_PASSPHRASE`
 - `.gitignore` 已忽略 `.env`
-- `04_preipo_cross_arb/check_branch_purity.py` 之外，建议在 CI 增加 secret 扫描（gitleaks / trufflehog）
+- 本仓没有 CI；建议在提交前增加 secret 扫描（gitleaks / trufflehog）
 
 ## 教训
 

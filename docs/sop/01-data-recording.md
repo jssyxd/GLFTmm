@@ -13,7 +13,7 @@ data/raw/<venue>/<SYM>/trades-YYYYMMDD-HH.jsonl    # 每行一笔（venue 抽样
 data/rec_<group>.log                               # 录制进程日志（含 idle= 与 WARN）
 data/coverage.json                                 # 逐标的覆盖率与 >5min 的洞
 data/update_rates.json                             # 逐标的帧率（死报价体检）
-data/raw_dualwriter/                               # 被隔离的双写文件（不参与训练）
+data/raw_dualwriter/<venue>/<SYM>/                  # 被隔离的双写文件（不参与训练）
 ```
 
 **格式约定（不得更改）**
@@ -79,7 +79,7 @@ ExecStart=/usr/bin/systemd-inhibit --what=sleep --who=lighter-recorder --mode=bl
 ```
 
 为什么要 `systemd-inhibit`：本机 suspend 一次就制造了**整点缺失 1 小时**（UTC 12 点全部标的没有文件），
-事后无法回补。实测那 1 小时里 51 个标的全部缺 `…-12.jsonl`。
+事后无法回补。实测那 1 小时里 51 个标的全部缺该 UTC 小时的 `books-*.jsonl` 与 `trades-*.jsonl`。
 
 ### 3.3 健康检查（每次启动 / 每天）
 
@@ -141,7 +141,7 @@ uv run --quiet --with pandas --with numpy python 05_lighter_mm/make_warmup.py \
 | 1 | 所有标的同时缺整点文件 | 主机 suspend | `systemd-inhibit --what=sleep`；已发生的无法回补 |
 | 2 | 4 次 6–28 min 静默（三组进程同时） | venue 对我们的长连接静默挂起 | `stream()` 30 s 无帧即按死连接处理；退避 1→60 s，**收到首帧才复位** |
 | 3 | 旧退避逻辑让 28 min 洞里发生 ~50 次重连 | 连上就重置 backoff | 已改：只有收到数据才重置 |
-| 4 | USO 出现 7 655 行时间戳倒序 | 我的组与用户的 PRE 任务同时写同一小时文件 | 隔离到 `data/raw_dualwriter/USO/`，并从我的组移除 USO；**一写者规则** |
+| 4 | USO 出现 7 655 行时间戳倒序 | 我的组与用户的 PRE 任务同时写同一小时文件 | 隔离到 `data/raw_dualwriter/rh/USO/`，并从我的组移除 USO；**一写者规则** |
 | 5 | 快照只有 10/20 档，深度特征算不到 | 交易所截断 | 特征只用前 5/10 档，文档写明 |
 | 6 | 逐笔数量异常少（DOGE 1 996 笔/11.6 h） | venue 对 trade 频道抽样 | 禁止用逐笔算绝对成交率；只能相对比较 |
 | 7 | “缺失 06/07/08” 假警报 | 文件名切片 `[6:19]` 把 `.j` 也算进去 | 切片用 `[6:17]`；报告改为按 ts 计算 |
@@ -156,7 +156,7 @@ uv run --quiet --with pandas --with numpy python 05_lighter_mm/make_warmup.py \
 - [ ] `book_replay`：`crossed = 0`，`dropped_invalid / rows < 1 %`
 - [ ] 每标的 `coverage_h / wall_h ≥ 0.90`
 - [ ] 每标的快照数 15–30（异常多 = 频繁重连，要查）
-- [ ] `update_rates.json`：无标的 < 60 帧/小时（死报价）
+- [ ] `data/update_rates.json`：无标的 < 60 帧/小时（死报价）
 - [ ] 逐笔与盘口时间戳同源，偏移 < 5 s
 - [ ] `data/raw_dualwriter/` 非空时，对应标的必须从训练集排除
 - [ ] 录制服务 `NRestarts=0`；重启必须有日志归因

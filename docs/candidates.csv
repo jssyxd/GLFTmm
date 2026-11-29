@@ -1,0 +1,49 @@
+venue,symbol,market_id,market_type,verdict,reason,measured_spread_bps,depth_usd,daily_trades,spread_pool_usd_day,half_floor_bps,tick_bps,measured_from
+mainnet,ANSEM,219,perp,TRADEABLE,passes all gates,131.148,1724.22,1043,961.5,65.574,5.4113,snapshot
+mainnet,BABA,177,perp,WATCH,spread pool $138/day,7.775,1709.7,1235,137.73,3.887,1.1105,snapshot
+mainnet,BOT,185,perp,WATCH,spread pool $191/day,40.288,4703.46,3175,190.62,20.144,0.5486,recorded 20.76h/44038ev
+mainnet,CASHCAT,221,perp,WATCH,spread pool $320/day,13.86,311.02,4903,319.95,6.93,2.2148,recorded 21.04h/409734ev
+mainnet,CC,101,perp,WATCH,spread pool $235/day,13.346,9658.75,1065,235.34,6.673,1.3385,recorded 21.04h/168691ev
+mainnet,CRV,36,perp,WATCH,spread pool $93/day,7.9,27794.3,607,93.3,3.95,0.5729,recorded 21.14h/220882ev
+mainnet,CRWV,167,perp,WATCH,spread pool $281/day,12.035,47201.26,3595,281.15,6.018,2.286,recorded 21.04h/163857ev
+mainnet,DRV,4099,perp,TRADEABLE,passes all gates,11.234,1312.45,9374,1945.48,5.617,0.2745,recorded 21.04h/146449ev
+mainnet,EWY,166,perp,WATCH,spread pool $92/day,8.13,11099.85,593,91.61,4.065,0.7393,snapshot
+mainnet,FIL,103,perp,WATCH,spread pool $61/day,7.325,15625.25,603,61.28,3.663,0.1889,recorded 21.13h/276012ev
+mainnet,IBM,188,perp,TRADEABLE,passes all gates,14.433,8376.88,5248,3356.63,7.216,0.4007,snapshot
+mainnet,IREN,7829,perp,WATCH,spread pool $206/day,13.884,1853.32,1725,206.27,6.942,0.7285,snapshot
+mainnet,KAITO,33,perp,WATCH,spread pool $8/day,12.109,13413.98,2926,8.08,6.055,0.6409,recorded 21.04h/140203ev
+mainnet,KORU,226,perp,WATCH,spread pool $234/day,10.093,34042.61,874,234.26,5.046,1.6848,recorded 21.13h/134819ev
+mainnet,LDO,46,perp,TRADEABLE,passes all gates,8.083,20848.9,1872,2317.59,4.041,0.4224,recorded 21.04h/252408ev
+mainnet,MORPHO,68,perp,WATCH,spread pool $43/day,8.391,1421.85,632,42.92,4.195,0.0612,recorded 21.04h/279544ev
+mainnet,OPENAI,192,perp,WATCH,spread pool $206/day,13.205,4037.36,2111,205.86,6.603,0.0757,recorded 21.05h/232442ev
+mainnet,ORCL,165,perp,WATCH,spread pool $127/day,6.533,8622.88,855,126.7,3.267,0.9332,snapshot
+mainnet,PENDLE,37,perp,WATCH,spread pool $224/day,8.901,15834.54,697,224.02,4.45,0.8302,recorded 21.04h/282701ev
+mainnet,PENGU,47,perp,WATCH,spread pool $228/day,11.283,24877.79,3292,227.98,5.641,2.249,recorded 21.14h/102406ev
+mainnet,PRL,4097,perp,TRADEABLE,passes all gates,17.558,475.44,20401,2887.37,8.779,0.5731,recorded 21.05h/241993ev
+mainnet,S,40,perp,WATCH,spread pool $17/day,14.301,16479.67,2868,16.71,7.151,3.543,recorded 21.04h/147058ev
+mainnet,SEI,32,perp,WATCH,spread pool $93/day,7.828,25860.21,3543,93.4,3.914,2.6065,recorded 21.04h/258181ev
+mainnet,SHEIN,230,perp,TRADEABLE,passes all gates,24.487,2580.84,3180,1807.55,12.243,0.2248,recorded 21.04h/39198ev
+mainnet,SKY,79,perp,WATCH,spread pool $258/day,10.059,2548.25,1801,258.15,5.03,0.1948,recorded 21.05h/463079ev
+mainnet,SMIC,202,perp,TRADEABLE,passes all gates,41.652,7016.86,1125,1402.26,20.826,0.148,recorded 20.95h/34922ev
+mainnet,SPX,42,perp,WATCH,spread pool $33/day,6.963,12454.9,984,33.26,3.482,0.3649,recorded 21.13h/449049ev
+mainnet,STABLECOINX,229,perp,WATCH,only 119 prints/24h,2457.385,4456.91,119,940.17,1228.693,0.2475,snapshot
+mainnet,STRC,156,perp,TRADEABLE,passes all gates,6.8,15988.71,2832,863.51,3.4,0.1014,snapshot
+mainnet,TIA,67,perp,WATCH,spread pool $170/day,6.775,12193.53,3543,169.54,3.387,0.2945,recorded 21.13h/236304ev
+mainnet,USDCHF,99,perp,WATCH,only 10 prints/24h,416.271,18010.93,10,1290.54,208.136,0.123,snapshot
+mainnet,USELESS,66,perp,WATCH,spread pool $127/day,14.93,6155.63,3271,126.94,7.465,1.3596,recorded 21.04h/307367ev
+mainnet,VARIATIONAL,4098,perp,TRADEABLE,passes all gates,14.81,977.75,19071,663.75,7.405,0.7269,recorded 21.03h/15962ev
+mainnet,WLFI,72,perp,TRADEABLE,passes all gates,10.299,1519.75,20275,3052.04,22.832,5.2549,snapshot
+mainnet,XTEN,5628,perp,TRADEABLE,passes all gates,60.53,1355.62,5129,3570.82,30.265,0.6202,recorded 21.05h/133050ev
+mainnet,rhSPY/USDC,2057,spot,WATCH,spread pool $7/day,18.278,34223.88,2836,7.21,38.225,0.1371,recorded 21.03h/28000ev
+rh,ANT/USDG,4109,spot,TRADEABLE,passes all gates,47.136,89506.17,1814,1228.5,23.568,1.099,snapshot
+rh,ANTHROPIC,38,perp,TRADEABLE,passes all gates,8.649,2014.42,5822,567.21,4.325,0.6397,recorded 9.34h/293206ev
+rh,BE/USDG,2059,spot,WATCH,spread pool $72/day,15.435,7509.71,590,71.72,7.718,0.6139,snapshot
+rh,CASHCAT,36,perp,TRADEABLE,passes all gates,11.347,15193.44,3035,669.45,5.673,2.2198,recorded 23.73h/312785ev
+rh,CLSK,48,perp,TRADEABLE,passes all gates,40.249,7365.51,785,861.85,20.125,1.9146,snapshot
+rh,CRWV,33,perp,WATCH,spread pool $278/day,6.575,56161.06,1574,278.43,3.288,2.287,recorded 23.74h/397791ev
+rh,IREN,49,perp,WATCH,spread pool $55/day,9.523,7128.82,571,54.78,4.762,0.7287,snapshot
+rh,PONS,44,perp,TRADEABLE,passes all gates,13.735,12107.36,1240,517.67,6.867,0.9788,recorded 23.75h/653475ev
+rh,SHEIN,43,perp,TRADEABLE,passes all gates,28.459,2943.41,1545,2066.62,14.23,0.2247,recorded 23.63h/36347ev
+rh,USAR,21,perp,WATCH,spread pool $86/day,7.522,3802.03,779,86.18,3.761,1.5024,snapshot
+rh,USO,22,perp,WATCH,spread pool $426/day,8.706,10732.58,1632,426.05,4.353,0.7219,recorded 9.78h/46391ev
+rh,XMR,4098,perp,TRADEABLE,passes all gates,8.75,17644.11,1678,962.23,4.375,0.0243,recorded 23.71h/778634ev

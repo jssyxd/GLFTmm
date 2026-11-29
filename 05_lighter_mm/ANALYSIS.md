@@ -1,7 +1,9 @@
 # Lighter / Lighter-on-RH 做市研究：全标的筛选、逐标的 ML、撤单延迟回测、适配层
 
 生成 2026-11-25，**2026-11-26 修订**（盘口帧语义修复，见 §3.1：第一版的点差、深度、AUC、回测数字
-凡标注"作废"的一律不可引用）。**所有数字都来自本机实测**：`api.rh.lighter.xyz`、
+凡标注"作废"的一律不可引用），**2026-11-29 修订**（`toxicity.py` 的波动率三列恒为 0 的单位 bug，
+见 §4.4；**只影响毒性闸门**，§4.3 的方向模型走 `features.py`，不受影响）。
+**所有数字都来自本机实测**：`api.rh.lighter.xyz`、
 `mainnet.zklighter.elliot.ai` 的实时返回，或本仓库录制/训练/回测的真实产物。
 仓库代码在 `05_lighter_mm/`，命令见该目录 `README.md`。
 
@@ -19,7 +21,7 @@
 | `05_lighter_mm/gbdt.py` | 无依赖梯度提升（stump），JSON 产物 | 已跑通（合成数据 AUC 0.787） |
 | `05_lighter_mm/trainer.py` | 逐标的训练 up/down 两个模型；样本不足即拒绝；`--backend numpy\|lightgbm` | 已跑通 |
 | `05_lighter_mm/params.py` | 唯一报价内核（tick 地板 + 撤单延迟项 + GLFT 稳态项 + 库存平移）；A/k 标定 | 已跑通 |
-| `05_lighter_mm/screen.py` | 全市场扫描 → `params/params.json` + `params.md`；有录制时用时间分布判级 | 已跑通 |
+| `05_lighter_mm/screen.py` | 全市场扫描 → `params/params.json` + `params/params.md`；有录制时用时间分布判级 | 已跑通 |
 | `05_lighter_mm/backtest.py` | 撤单延迟回放 + `through` 成交规则 + 逐笔 markout 归因 | 已跑通 |
 | `05_lighter_mm/regime_report.py` | 分时段（RTH/PRE/POST/OVERNIGHT/WEEKEND/HOLIDAY）点差、深度、σ；判定该时段能否报价 | 已跑通；`tests/test_lighter_regime.py` 4 条 |
 | `05_lighter_mm/run_mm.py` | 干跑/实盘主循环（VPIN、会话门控、库存箱体、毒性门控） | 干跑已跑通 |
@@ -90,7 +92,7 @@
 撤单延迟缓冲**。13 个 TRADEABLE 里绝大多数是薄盘小标的（SKHYNIXUSD、PRL、DRV 这类），
 收入池 $500–15k/天且深度只有几百到几千美元，2 万美元级别的资金就能把自己变成盘口。
 
-6 个用录制判级的市场（`params.json` 的 `extra.measured_from`）：
+6 个用录制判级的市场（`params/params.json` 的 `extra.measured_from`）：
 
 | 市场 | 点差 p10 / 中位 / p90 (bps) | 前5档深度 $ | 半价差地板 | 判定 |
 |---|---|---:|---:|---|
@@ -251,6 +253,41 @@ AUC 摆动 ±0.07 的方差本身就说明样本量不够（第一版 0.628→0.
 按当前速率（6 个标的约 1.1 万帧/10 分钟）14 天约 2,300 万帧/标的，JSONL 约 1.5–2 GB/标的，
 建议先按天切到 parquet；`features.py` 可直接吃 JSONL，但日切片会快得多。
 
+### 4.4 已修掉的第三个缺陷：波动率三列恒为 0（2026-11-29）
+
+`toxicity.py` 的 22 维特征里，`sig_park_15s / sig_gk_15s / sig_gk_60s`
+（1 s OHLC 的 Parkinson / Garman-Klass）**从 2026-11-28 引入起（`8d32ab4`）就恒为 0**，
+到 2026-11-29 做特征消融时才被发现。
+
+根因：`vol_terms` 把重采样后的索引转成秒级时间戳时写了 `// 1_000_000`，
+这只在索引是 `datetime64[ns]` 时成立。pandas 3 把 `pd.to_datetime(..., unit="ms")`
+的结果保留为 `datetime64[us]`，于是 `// 1_000_000` 得到的是**秒**；
+`_rolling_asof` 拿它去和毫秒的 `q` 比对，**一行都匹配不上**，
+`(cum[hi]-cum[lo])/n` 恒为 0。
+
+为什么没人发现：
+
+- 恒为 0 的列**不会赢得任何分裂**，所以 AUC 不会异常、模型不会报错；
+- 特征列表长度不变（还是 22 维），所以加载、线上离线一致性检查全部照常通过；
+- 只有做**特征消融**才会暴露：去掉波动率三列，模型结果**一模一样**。
+
+代价与修复：
+
+| | 修复前 | 修复后 |
+|---|---|---|
+| QQQ H=1s 池化 AUC | 0.909 | **0.948** |
+| INTC H=1s 池化 AUC | 0.706 | **0.953** |
+| 消融"去波动率"的代价 | 0（等于全量） | INTC 0.950 → 0.706 |
+| `live_shortlist.py` 的 A 层 | 2 个标的 | **11 个标的** |
+
+修复：`sec_ts = np.asarray(ohlc.index.as_unit("ms").astype("int64"))`，
+并加 `tests/test_toxicity_features.py` 锁死"秒级索引必须是毫秒"与"波动率列不得恒为常数"。
+之后 `bash 05_lighter_mm/toxicity_all.sh` 全量重训了 56 个市场 × 4 个 H。
+
+**教训**：一个只会让模型变**差**（而不是变好或报错）的 bug，比泄漏型 bug 更难发现。
+本仓因此把 `feature_usage`（每个特征被选为分裂点的次数）写进了毒性模型产物与消融产物——
+恒为常数的特征在这个表里会**整族缺席**。
+
 ---
 
 ## 5. 撤单延迟回测（`backtest.py`）
@@ -358,7 +395,7 @@ nonce window`），这个速率会打满配额并让撤单排队。已加两个�
 
 | 需求 | 现状 | 获取方式 |
 |---|---|---|
-| 全市场盘口/成交量 | 已覆盖 347/347 个能取到 market_id 的市场；主网另有 ~140 个有成交但无 market_id 的 symbol 取不到 | `screen.py`（已在 `params/params.md`） |
+| 全市场盘口/成交量 | 已覆盖 347/347 个能取到 market_id 的市场；主网另有 ~140 个有成交但无 market_id 的 symbol 取不到 | `05_lighter_mm/screen.py`（已在 `params/params.md`） |
 | 每标的 14 天 L2+逐笔 | 6 个标的 20 分钟（`data/raw`），旧格式录制已隔离 | `recorder.py` 常驻（建议单独一台低延迟 VPS，日本/美西） |
 | 正股/指数参考价（RTH 期间的领先滞后、基差） | 缺 | Yahoo chart v8 / Stooq CSV；或 Nasdaq realtime（需 key） |
 | 主流所行情（crypto perp 的外部冲量触发预撤单） | 缺 | Binance/Coinbase WS |
@@ -451,7 +488,7 @@ WS 订阅→首个快照 82 ms、WS 更新间隔 p50 52 ms、WS 消息里的 ven
 `params.JITTER_S = 0.05`（200+50=250 ms）恰好落在这个实测值上，不需要改。
 
 **证据文件**：`measurements/latency_orders_rh.json`（cancel_all 版 10 轮）、
-`measurements/tail_cancel_rh.json`（逐单版 20 轮）、`latency_net_vps.json`（网络地板）。
+`measurements/tail_cancel_rh.json`（逐单版 20 轮）、`measurements/latency_net_vps.json`（网络地板）。
 
 ---
 
@@ -472,7 +509,7 @@ WS 订阅→首个快照 82 ms、WS 更新间隔 p50 52 ms、WS 消息里的 ven
 
 ### 11.1 全窗口结果（RH，2026-11-25 录制，RTH 45 分钟 + 休市 ~25 分钟，Params 冻结）
 
-半价差取 `params.json` 的地板（已按 200 ms 撤单重算），单笔 10–12 美元，0 手续费。
+半价差取 `params/params.json` 的地板（已按 200 ms 撤单重算），单笔 10–12 美元，0 手续费。
 
 | 标的 | post_only 成交 / NET | maker 成交 / NET | taker/taker 成交 / NET |
 |---|---:|---:|---:|
@@ -544,7 +581,7 @@ NVDA −0.28 vs −0.27、QQQ −0.83 vs −0.65、SPY −0.53 vs −0.38、USO 
 `run_mm.py` 加载时拒绝 `usable=false` 的模型。要看"有模型"的差别，需要 14 天录制；
 1 小时的 OOS 里每 fold 只有 1–30 个正样本，AUC 的标准误比 0.55 的判据大。
 
-独立复核（`artifacts/verify/wf_review.md`）：fold 几何、purge、阈值来源、12 个中位数统计、
+独立复核（`audit_reports/WF_REVIEW_WALKFORWARD.md`）：fold 几何、purge、阈值来源、12 个中位数统计、
 `usable` 判据全部复算一致；发现 3 处不影响结论的标注问题（已修：fold 计数只数可评估的、
 失败原因只列真正没过的条件）。
 
@@ -567,9 +604,9 @@ QQQ 4 个有成交的 fold 里 3 个为负；INTC/NVDA 各有 2 个 fold 一笔�
 这与 12.1 的结论一致：**在当前样本量下，"贴地板报价"没有可辨识的正边际**，
 而 taker/taker 在所有标的上都是确定性的负，因此两套 Lighter 上的做市假设仍未成立。
 
-**独立复核**：`artifacts/verify/nt_review.md`（第一轮）查出 2 个 P0——下单时把在途订单孤儿化
+**独立复核**：`audit_reports/NT_REVIEW_01_BACKTEST.md`（第一轮）查出 2 个 P0——下单时把在途订单孤儿化
 （实测 1544/2550 个已接受订单从未撤掉、最大同时挂单 46），以及把"残留库存按最后中间价标记"
-当成策略收益；修正后 `nt_review_v2.md`（第二轮）复核 F1–F14：F1/F2/F3/F4/F6/F8/F9/F10/F11/F12/F14
+当成策略收益；修正后 `audit_reports/NT_REVIEW_02_BACKTEST.md`（第二轮）复核 F1–F14：F1/F2/F3/F4/F6/F8/F9/F10/F11/F12/F14
 已修，F5（队列过滤）剩 P2 的"下单时点 vs 到达时点"乐观偏差（到达时点反事实保留 19/22 笔、数量 −14.2%），
 并指出 **F7（NET 重复计费）当时仍未修**——这一条已在第三轮修复：`net_exit_bps = 捕捉 + 漂移`，
 两套引擎随后收敛到 0.2 bps 以内（§11.2），本节的数字是修复后的重跑结果。
@@ -614,7 +651,7 @@ QQQ 4 个有成交的 fold 里 3 个为负；INTC/NVDA 各有 2 个 fold 一笔�
 
 结果落盘：`data/walkforward/{pre,rth,post,off}/<venue>_<sym>.json`、
 `data/walkforward/buckets_summary.md`、`params/ml_params.json`（键带 `:<bucket>` 后缀）。
-把 fold 交给 NautilusTrader 单跑时：`nt_backtest.py --walk-forward --wf-dir data/walkforward/rth`。
+把 fold 交给 NautilusTrader 单跑时：`05_lighter_mm/nt_backtest.py --walk-forward --wf-dir data/walkforward/rth`。
 
 ## 13. 横截面 EV：哪些标的值得录、为什么（`mm_ev.py`）
 
@@ -682,9 +719,9 @@ $$\text{EV}_{\text{bps}} = g\cdot\text{half\_floor} - k\cdot\sigma_{1s}\sqrt{5}$
 3. ~~VPIN 桶大小固定 $2000~~ 已完成：`params.vpin_bucket_usd()` 按标的 24h 名义额取一分钟流量
    并夹在 $200–$20k（实测 INTC $1.3k、USO $0.35k），20 桶 ≈ 20 分钟流量；阈值本来就是自身
    P95，两者合起来才让"熔断"在不同流动性标的上可比。预热门槛 40 个已完结桶。
-4. `params.json` 里 `q_max_usd` 目前统一 200，应按资金与标的波动率分配（组合层面做预算）。
+4. `params/params.json` 里 `q_max_usd` 目前统一 200，应按资金与标的波动率分配（组合层面做预算）。
 5. 训练集加"外部冲量"特征（参考价 1s 变化），这是亚秒延迟世界里唯一有效的事前门控。
-6. ~~把录制的点差/深度时间分布回灌 `params.json`~~ 已完成（`screen.py --recordings`，
+6. ~~把录制的点差/深度时间分布回灌 `params/params.json`~~ 已完成（`05_lighter_mm/screen.py --recordings`，
    无录制或录制 <10 分钟时回退到单快照并标 `measured_from=snapshot`）。
 7. ~~盘前/盘后/假日是否宽点差~~ 已测（§3.2）：HOLIDAY 的点差比 RTH 更窄、深度更大，USO 之外
    全部低于 6 bps 门槛。加上文档口径的撤单延迟修正（RH Standard 撤改 **200 ms**，不是 300 ms，

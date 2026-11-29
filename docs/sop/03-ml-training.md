@@ -1,7 +1,8 @@
 # SOP-03 ML 训练与参数：触价模型与毒性闸门
 
 > 两类模型，一个目的：**决定现在能不能报价、挂了要不要立刻撤**。
-> 本文只写可复现的做法与踩过的坑；实验数字见 `docs/measure/22/25`。
+> 本文只写可复现的做法与踩过的坑；实验数字见 `docs/measure/22-horizon-scan.json`（H 扫描）
+> 与 `docs/measure/25-ablation-h1s.json`（特征消融）。
 
 ---
 
@@ -35,15 +36,32 @@ ret_1s, ret_5s, ret_30s, since_trade_ms
 
 ### 2.1 特征消融结论（H=1 s，池化 AUC）
 
+数据源：`docs/measure/25-ablation-h1s.json`
+（`toxicity.py --venue rh --symbols QQQ,NVDA,INTC --horizons 1 --ablate`）。
+每个特征集在**同一批事件**上训练，测试段相同（70/30 时间切分，purge 1 s）。
+
 | 特征集 | QQQ | NVDA | INTC |
 |---|---:|---:|---:|
-| 全量 | 0.946 | 0.885 | 0.745 |
-| 去盘口 OFI | 0.947 | 0.883 | 0.745 |
-| 去盘口 OFI + 波动率 | 0.884 | 0.855 | 0.739 |
-| 仅盘口 OFI | 0.875 | 0.854 | 0.753 |
-| 仅波动率 | 0.935 | 0.813 | 0.652 |
+| 全量 | 0.948 | 0.890 | 0.950 |
+| 去盘口 OFI | 0.947 | 0.890 | 0.950 |
+| 去盘口 OFI + 波动率 | 0.903 | 0.884 | 0.706 |
+| 仅盘口 OFI | 0.909 | 0.886 | 0.706 |
+| 仅波动率 | 0.947 | 0.890 | 0.952 |
 
-结论：**GK/Parkinson 波动率是真正的增量**；盘口 OFI 与已有特征高度冗余，不要在这上面继续投入。
+结论：
+
+1. **GK/Parkinson 波动率是真正的增量**。去掉它，INTC 的 AUC 从 0.950 掉到 0.706，
+   QQQ 从 0.948 掉到 0.903。产物里带 `feature_usage`（每个特征被选为分裂点的次数）：
+   波动率特征占据 QQQ 的前两名（`sig_park_15s` 23 次、`sig_gk_15s` 9 次）。
+2. **盘口 OFI 与已有特征高度冗余**。去掉 `bk_ofi_*` 三个特征，三个标的的 AUC 变化
+   ≤0.001（INTC 甚至 +0.0001）。不要在这上面继续投入。
+3. **"仅盘口 OFI"与"仅波动率"不是同一件事**：前者丢掉了波动率，AUC 塌回 0.706–0.909；
+   后者保留了波动率，几乎等于全量。
+
+> ⚠️ 这三列曾经**恒为 0**：pandas 3 把重采样索引变成 `datetime64[us]`，
+> `vol_terms` 里的 `// 1_000_000` 得到的是**秒**而不是毫秒，as-of join 匹配不到任何行。
+> 恒为 0 的列不会赢得任何分裂，所以 AUC 不会报错、也不会变差——只是特征白带了。
+> 修复见 `tests/test_toxicity_features.py`。
 
 ---
 
@@ -59,14 +77,17 @@ toxic_h   = markout_h >= k
 `mid(t+H)` 取 **t+H 之后第一次盘口更新**（不是“t+H 之前最后一次”，也不是“t 到 t+H 内必须有更新”）。
 后两种会分别引入滞后与**按未来活跃度筛选样本**，让 AUC 虚高。
 
-### 3.1 H 扫描（真实结果，2026-11-28）
+### 3.1 H 扫描（真实结果，2026-11-29）
+
+数据源：`docs/measure/22-horizon-scan.json`（由 `scripts/export_measure.py` 从
+`artifacts/toxicity_all/report.json` 整形导出；池化 AUC / lift）。
 
 | 市场 | H=1s | H=5s | H=15s | H=30s |
 |---|---|---|---|---|
-| rh:QQQ | **0.942 / 11.1×** | 0.907 / 17.3× | 0.760 / 10.1× | 0.705 / 8.4× |
-| rh:NVDA | **0.874 / 7.8×** | 0.746 / 3.8× | 0.677 / 2.1× | 0.586 / 1.0× |
-| rh:INTC | **0.737 / 4.4×** | 0.627 / 10.0× | 0.676 / 9.1× | 0.658 / 2.1× |
-| mainnet:BOT | **0.805 / 15.5×** | 0.753 / 4.8× | 0.664 / 4.1× | 0.653 / 2.2× |
+| rh:QQQ | **0.950 / 20.5×** | 0.719 / 14.8× | 0.651 / 15.1× | 0.600 / 5.7× |
+| rh:NVDA | **0.893 / 19.7×** | 0.738 / 7.7× | 0.647 / 1.6× | 0.592 / 1.1× |
+| rh:INTC | **0.953 / 34.2×** | 0.845 / 8.5× | 0.704 / 3.2× | 0.678 / 3.3× |
+| mainnet:BOT | **0.747 / 3.8×** | 0.747 / 3.8× | 0.649 / 1.6× | 0.659 / 1.6× |
 
 结论：**越短越好**。与 RH 撤单实测 p50 = 255 ms 一致；5 s 已偏长，30 s 基本无信息。
 `run_mm` 因此在 `{1,5,15,30}s` 中挑**最短且过闸**的模型。
@@ -151,13 +172,14 @@ meta 里带 `threshold / h / k_bps / auc_ws / lift / positives / usable`。
 | 高基准率市场 AUC≈0.5 | `k=3bps` 对它们无区分度 | 改 ATR/分位数定义 k |
 | cut 35 %+ | 阈值与本会话不匹配 | 用当天 warm-up 分位数重标阈值 |
 | 模型 meta 里 `usable=false` | precision 未达 0.45 | 按 lift 体系重训或换 H |
+| **某一族特征在 `feature_usage` 里从不出现** | 该列恒为常数（最常见：时间戳单位错，as-of join 匹配不到） | 打印 `g[col].nunique()`；常数列对模型完全不可见，AUC 不会报警 |
 
 ---
 
 ## 9. 复现清单
 
 - [ ] `toxicity.py --horizons 1,5,15,30` 在同一份共同样本上训练（`valid &= good`）
-- [ ] `metrics.json` 含 auc/brier/threshold/cut/usable
+- [ ] `artifacts/<venue>/<sym>/metrics.json` 含 auc/brier/threshold/cut/usable
 - [ ] 毒性 meta 含 h/threshold/auc_ws/lift/positives
 - [ ] 消融可复现（`docs/measure/25-ablation-h1s.json`）
 - [ ] 线上 `triggers/checks` 与离线 `pass_rate` 同量级（±50 %）
