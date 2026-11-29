@@ -1,50 +1,291 @@
-# SOP-04 部署上线（dry-run → live）
+# SOP-04 部署上线：从 dry-run 到无人值守实盘
 
-## 1. 目的与产出
-把通过 SOP-02/03 的标的变成一台**可无人值守**的做市服务。
-产出：`/opt/lighter-mm`、systemd 单元、`data/live/*.log`、`leg_summary` 报表。
+> 本文件是操作手册，不是设计文档。每一步都给出命令、期望输出、失败时的判定与处置。
+> 所有数字来自本仓 2026-11-25 至 11-29 的真实运行（Lighter 主网 / Lighter-on-Robinhood）。
 
-## 2. 前置检查（缺一不可）
-1) 目标机能下单：最小 post-only 单成功（受限机房返回 `20558`）。
-2) 凭证：`/root/.lighter-*.env`（600），`LIGHTER_ACCOUNT_INDEX/API_KEY_INDEX/API_PRIVATE_KEY`。
-3) 模型：`artifacts/toxicity_models_nonrth/<venue>_<sym>_{1,5,15,30}s.json`，且 meta 过门限。
-4) 预热：`make_warmup.py --seconds 900` 产物已同步（**必须**是最近 15 分钟内的）。
-5) 内存：单进程 ≈250–300 MB；960 MB 机器只能跑一个。
+---
 
-## 3. 启动
+## 0. 术语与边界
+
+| 术语 | 含义 |
+|---|---|
+| venue | 交易场所：`rh`（Lighter on Robinhood Chain）、`mainnet`（Lighter 主网） |
+| 腿（leg） | 一个 `run_mm` 进程，通常只交易一个标的，跑固定分钟数 |
+| 闸门（gate） | 用 ML 模型在每笔 print 上判断“maker 是否会被打穿”，触发即冻结报价 |
+| cut | 被闸门冻结的**壁钟时间**占运行时间的比例（不是决策数占比） |
+| 预热（warmup） | 用录制数据回填 live 缓冲区，使 60 s 窗口在 t=0 就是满的 |
+
+**边界**：本 SOP 只覆盖“单账户、单进程、单标的/少数标的”的 maker-first 部署。
+多账户、跨所对冲、组合风控不在本文范围（见 SOP-05 与后续文档）。
+
+---
+
+## 1. 上线前的六道闸门（缺一不可）
+
+### 1.1 该机房能否下单
+
+Lighter 对下单做地域校验。受限机房**只读可用、下单必拒**：
+
 ```
+HTTP response body: code=20558 message='You are accessing Lighter from a restricted jurisdiction.'
+```
+
+最小验证（不需要真实挂单成交，post-only 挂一笔远价再撤即可）：
+
+```bash
+cd /opt/lighter-mm && set -a && . /root/.lighter-rh.env && set +a
+uv run --quiet --with lighter-sdk python - <<'PY'
+import asyncio, os, time, sys
+sys.path.insert(0, "05_lighter_mm")
+import lighter
+from lighter_client import VENUES, load_registry
+async def main():
+    m = load_registry("rh")["INTC"]
+    c = lighter.SignerClient(VENUES["rh"]["rest"], int(os.environ["LIGHTER_ACCOUNT_INDEX"]),
+                             {int(os.environ["LIGHTER_API_KEY_INDEX"]): os.environ["LIGHTER_API_PRIVATE_KEY"]})
+    px = int(round(m.last_price * 0.7 * 10 ** m.price_decimals)) if hasattr(m, "last_price") else 3000
+    tx, resp, err = await c.create_order(
+        m.market_id, int(time.time() * 1000) % 2**31,
+        int(round(m.min_base_amount * 10 ** m.size_decimals)), px, 0,
+        c.ORDER_TYPE_LIMIT, c.ORDER_TIME_IN_FORCE_POST_ONLY,
+        reduce_only=False, trigger_price=0, order_expiry=-1)
+    print("err:", err)
+    await c.cancel_all_orders(getattr(c, "CANCEL_ALL_TIF_IMMEDIATE", 0), 0, cancel_all_market_index=m.market_id)
+asyncio.run(main())
+PY
+```
+
+- `err: None` → 该机房可以交易。
+- `20558` → 只能录制/训练，实盘必须换机房。**不要把“只读通了”当成“能交易”。**
+
+### 1.2 账户余额与保证金
+
+```bash
+curl -s "https://api.rh.lighter.xyz/api/v1/account?by=index&value=$RH_ACCOUNT_INDEX" | jq '.accounts[0] | {collateral, available_balance}'
+```
+
+RH 股票 `initial_margin_fraction = 50.00`。可用经验公式：
+
+```
+单标的双边报价需要的保证金 ≈ 2 × max_order_usd × 0.5 + q_max_usd × 0.5
+```
+
+$20 账户、双边 $10.5、库存上限 $10.5 ≈ $15.75 保证金，可行；
+**三个标的并行会 `21739 not enough margin`**（实测），所以小账户用“单标的轮转”。
+
+### 1.3 凭证只在目标机
+
+```
+/root/.lighter-rh.env          LIGHTER_ACCOUNT_INDEX / LIGHTER_API_KEY_INDEX / LIGHTER_API_PRIVATE_KEY
+/root/.lighter-mainnet.env     同上
+```
+
+`chmod 600`，**不进 git、不进日志、不进对话导出**。systemd 用 `EnvironmentFile=` 注入。
+仓库里只允许出现变量名。
+
+### 1.4 模型与门限
+
+```bash
+python3 -c "import json;print(json.load(open('artifacts/toxicity_models_nonrth/rh_INTC_5s.json'))['meta'])"
+```
+
+必须满足：`lift >= 3`、`auc_ws >= 0.65`、`positives >= 20`（SOP-03 的门限）。
+`run_mm` 会在 `{1,5,15,30}s` 里挑**最短且过闸**的模型；没有则闸门关闭并在日志里 WARN：
+`no toxicity model passing the gate under ... -> gate off`。
+
+### 1.5 预热文件必须是“新鲜的”
+
+```bash
+python3 - <<'PY'
+import json,time
+f="warmup/rh/INTC.jsonl"
+last=0
+for line in open(f):
+    last=max(last, json.loads(line)["ts"])
+print("warmup age (min):", round((time.time()*1000-last)/60000,1))
+PY
+```
+
+`load_warmup` 以 **now − 900 s** 为界；超过 15 分钟的预热会被整段丢弃（这是修过的坑：
+旧预热让 30/60 s 窗口为空，闸门在空窗口上触发，cut 一度飙到 33 %）。
+
+### 1.6 内存预算
+
+单个 `run_mm`（含 pandas）≈ 250–300 MB。960 MB 机器 + 一个 collector 时，
+**只能同时跑一个 MM 进程**。要并行两个：BOT 侧用 `--no-tox`（不 import pandas）省 ~120 MB，
+或者换 ≥2 GB 的机器。
+
+---
+
+## 2. 首次部署（从零到 dry-run）
+
+```bash
+# 代码（目标机没有 rsync）
+tar czf - --exclude='__pycache__' 05_lighter_mm params/params.json \
+  artifacts/toxicity_models_nonrth warmup | ssh root@HOST 'tar xzf - -C /opt/lighter-mm'
+
+# 冒烟（不需要密钥）
+cd /opt/lighter-mm && uv run --quiet --with websockets --with numpy --with pandas \
+  python 05_lighter_mm/run_mm.py --venue rh --symbols INTC --minutes 2 \
+  --tox-models artifacts/toxicity_models_nonrth --warmup warmup
+```
+
+期望日志（顺序固定）：
+
+```
+INTC: toxicity gate H=5s thr=... auc_ws=... lift=... n=...
+INTC: warmup 1464 books / 18 prints from /opt/lighter-mm/warmup/rh/INTC.jsonl
+mode=DRY-RUN venue=rh symbols=['INTC'] loop=200ms latency_model=200ms
+[pnl] INTC inv=+0.0000 acct_eq=+0.0000 ord=0 cut=0.0% tox=0/53 ...
+```
+
+dry-run 判定：`place_buy/place_sell > 0`、`tox_checks > 0`、无 `step failed`。
+
+---
+
+## 3. 实盘服务单元（推荐形态）
+
+```ini
+[Unit]
+Description=Lighter MM live rh:INTC (toxicity gate, 1-tick price improvement)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/lighter-mm
+EnvironmentFile=/root/.lighter-rh.env
+ExecStart=/root/.local/bin/uv run --quiet --with websockets --with numpy --with pandas --with lighter-sdk \
+    python 05_lighter_mm/run_mm.py --venue rh --symbols INTC \
+    --minutes 1440 --live \
+    --max-order-usd 10.5 --q-max-usd 10.5 --max-loss-usd 4 \
+    --simple-requote --inside-ticks 1 --requote-min-ms 2000 \
+    --tox-gate-ms 1500 \
+    --tox-models /opt/lighter-mm/artifacts/toxicity_models_nonrth \
+    --warmup /opt/lighter-mm/warmup
+Restart=always
+RestartSec=20
+ExecStopPost=/root/.local/bin/uv run --quiet --with lighter-sdk python 05_lighter_mm/flat.py rh INTC
+TimeoutStopSec=40
+MemoryMax=420M
+StandardOutput=append:/opt/lighter-mm/data/live/intc_service.log
+StandardError=append:/opt/lighter-mm/data/live/intc_service.log
+
+[Install]
+WantedBy=multi-user.target
+```
+
+安装与验证：
+
+```bash
 install -m 644 05_lighter_mm/deploy/lighter-mm-intc.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now lighter-mm-intc.service
-journalctl -u lighter-mm-intc -f
+systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-mm-intc
 ```
-单元要点：`Restart=always`、`RestartSec=20`、`MemoryMax=420M`、`ExecStopPost=flat.py`、
-`EnvironmentFile`、`--simple-requote --inside-ticks 1 --requote-min-ms 2000`。
 
-## 4. 运行期不变量
-- 退出/崩溃/止损都必须 `cancel_all` + reduce-only IOC 平仓（`flat.py`）。
-- 启动时先 `cancel_all`，否则上一次的挂单会累积（实测残留 4 笔）。
-- 库存来自 2 s 账户轮询；`--q-max-usd` 与 `--max-loss-usd` 是硬闸。
-- 订单 notional ≥ `min_quote_amount×1.05`，否则 `21706`。
-- IOC 的 `order_expiry` 必须为 0（否则 `OrderExpiry is invalid`）。
+期望：`ActiveState=active`、`NRestarts=0`、`MemoryCurrent < 420M`。
 
-## 5. 故障模式
-| 现象 | 根因 | 处置 |
+---
+
+## 4. 运行期必须成立的 9 条不变量
+
+1. **启动先清场**：`run_mm` 在 `run()` 里先对每个 market `cancel_all`。
+   否则上一次进程的挂单会累积（实测 4 笔堆积，导致重复成交风险）。
+2. **退出必平仓**：`ExecStopPost=flat.py`；`flat.py` 先 `cancel_all` 再 reduce-only IOC 平仓。
+3. **IOC 的 `order_expiry` 必须为 0**；post-only 用 `-1`。传错会 `OrderExpiry is invalid`，
+   而且**不会抛异常给策略**（订单被静默拒），退出时就会留仓。
+4. **平仓价必须穿价**：买用 `best_ask×1.01`，卖用 `best_bid×0.99`。
+   方向写反会让单子挂在本方价位、IOC 直接过期（实战踩过两次）。
+5. **notional ≥ min_quote×1.05**：Lighter 的 `min_quote_amount`（INTC/Q​​QQ 均为 $10）
+   与 size 向下取整会撞出 `21706 invalid order base or quote amount`。
+6. **价格/数量是整数**：`price × 10^price_decimals`、`size × 10^size_decimals`，
+   `trigger_price` 传 int 0；否则 `TypeError: 'float' object cannot be interpreted as an integer`。
+7. **库存来自账户轮询**：每 2 s 拉 `/api/v1/account`，`position` 带 `sign`，`open_order_count` 才是真实挂单数
+   （账户级 `pending_order_count` 是桩，恒 0）。
+8. **止损是硬闸**：`--max-loss-usd`，权益低于起始 −X 就 `cancel_all` + 平仓 + 退出。
+9. **失效安全**：WS 30 s 无帧即重连（指数退避上限 60 s）；进程崩溃由 `Restart=always` 拉起。
+
+---
+
+## 5. 故障字典（症状 → 根因 → 处置）
+
+| 症状 | 根因 | 处置 |
 |---|---|---|
-| `20558 restricted jurisdiction` | 机房受限 | 换可下单机房；录制/训练可留在原地 |
-| `21739 not enough margin` | 双边报价超保证金 | 单标的轮转；降 `q_max_usd` |
-| 0 成交 | 在 touch 队尾 | `inside-ticks=1..2`，减少全撤 |
-| 退出后留仓 | IOC 被拒/未平 | `flat.py` + 检查 `order_expiry` |
-| 挂单堆叠 | 启动未清场 | 启动 `cancel_all` |
+| `20558 restricted jurisdiction` | 机房受限 | 换机房；只读用途保留 |
+| `21739 not enough margin` | 双边报价/多标的超保证金 | 单标的轮转；降 `q-max-usd` |
+| `21706 invalid order base or quote amount` | notional < min_quote 或缩放错 | `max(order, min_quote×1.05)`，size 向上取整 |
+| `OrderExpiry is invalid` | IOC 用了 `-1` | IOC 用 `0` |
+| `SDK signature mismatch` | 旧 SDK 签名 | `(url, account, {idx: key})` |
+| `no running event loop` | signer 在 `asyncio.run` 外构造 | 在 `run()` 内构造 |
+| 下单 0 成交但 `place_*` 增长 | 报价贴 touch，队列末尾 | `--inside-ticks 1..2`；减少 `cancel_all` |
+| 退出后仍有持仓 | 平仓失败/被拒 | 查 `close position failed`；跑 `flat.py` |
+| 挂单越跑越多 | 启动未清场 | 启动 `cancel_all`（已内置） |
+| 同一标的两个进程 | 手工启动未停服务 | `pgrep -af run_mm.py`；只用 systemd |
+| `Restart` 频繁 | 参数/凭证错、OOM | `journalctl -u ... -n 100`；看 `MemoryMax` |
 
-## 6. 验收清单
-- [ ] dry-run 30 min：`crossed=0`，`cut` 有值，`fill_events` 可解释
-- [ ] live 首 10 min：`ord=1–2`、`inv` 不超 `q_max`、权益回撤 < `max-loss`
-- [ ] 停止服务后：`open_order_count=0`、`position=0`
-- [ ] `leg_summary` 能复算每腿 PnL（账户 collateral 边界）
+---
 
-## 7. 换所适配
-`signer.py` 需实现 `place/cancel/cancel_all`（async 或 sync 由 `lighter_client.stream` 适配）；
-`flat.py` 的 `cancel_all` 与 IOC 语义要按新所重写。
+## 6. 监控（最小可用）
 
-## 8. 待补章节
-监控与告警（Prometheus/Telegram）、灰度与回滚、多标的并行调仓、跨所对冲、审计留痕。
+每 15 s 心跳行（已内置）：
+
+```
+[pnl] INTC inv=-0.2127 acct_eq=+19.9391 ord=1 cut=0.8% tox=120/577 stats={...}
+```
+
+必须盯的四个量：
+
+1. `acct_eq` 相对起始的回撤（> max_loss 应已触发止损）。
+2. `ord`：长期 0 说明根本没在报价；长期 >4 说明清场失效。
+3. `cut`：>35 % 等于半停机（闸门阈值/模型不匹配当前会话）。
+4. `fill_events / vol_base`：有成交才有意义；为 0 时先查 `inside-ticks` 与队列。
+
+外部对账（每 5 分钟）：
+
+```bash
+curl -s "https://api.rh.lighter.xyz/api/v1/account?by=index&value=$RH_ACCOUNT_INDEX" \
+ | jq '.accounts[0] | {collateral, positions: [.positions[] | select(.position != "0.0000") | {symbol, position, unrealized_pnl, open_order_count}]}'
+```
+
+---
+
+## 7. 上线验收清单（逐项打勾）
+
+- [ ] 最小 post-only 单成功，账户回到 `orders=0 / pos=[]`
+- [ ] dry-run 2 分钟：闸门加载、warmup 加载、无 `step failed`
+- [ ] live 首 10 分钟：`ord ∈ {1,2,3,4}`、`|inv|×mid ≤ q_max×1.2`
+- [ ] 停止服务：`open_order_count=0`、`position=0`
+- [ ] `leg_summary.py` 能复算该腿 PnL（用账户 collateral 边界）
+- [ ] 连续运行 ≥2 小时 `NRestarts=0`、内存稳定
+- [ ] 日志里没有 `Traceback`（除可控的 margin skip）
+- [ ] 凭证文件 600，仓库与日志中无密钥
+
+---
+
+## 8. 变更与回滚
+
+- 改参数：编辑 unit → `daemon-reload` → `restart`（**不要**手工再起一个进程）。
+- 回滚模型：把 `artifacts/toxicity_models_nonrth` 换回上一版 → `restart`。
+- 完全停机：`systemctl disable --now lighter-mm-intc`，然后手工 `flat.py` 复核一次。
+- 版本固定：部署前记录 `git rev-parse HEAD` 到日志首行；回滚即 checkout 该 commit 的 `05_lighter_mm/`。
+
+---
+
+## 9. 本例的真实记录（供对照）
+
+| 时间 | 事件 |
+|---|---|
+| 11-28 17:05 | 交易 VPS 被 `20558` 拒单 → 换机房 |
+| 1 7:08 | 首次真实挂单成功（post-only） |
+| 17:10 | 四腿轮转 0 成交（touch 队列） |
+| 18:05 | 加 `--inside-ticks 1`，单腿 3 次成交 ≈ $36 |
+| 18:50 | 三腿接力 + BOT 并行：RH 13 次成交 / $144 / 14.4×本金/小时 |
+| 19:05 | `lighter-mm-intc.service` 常驻，2.5 h 后 39 次成交 / $468 / 9.4×本金/小时 / cut 0.8 % |
+
+---
+
+## 10. 与其它 SOP 的接口
+
+- 上游：SOP-03 产出的模型与门限、SOP-01 产出的预热数据。
+- 下游：SOP-05 的滚动复盘（按腿的 `cut` 与真实 PnL 反过来修订阈值）。
+- 换交易所：只需替换 `signer.py`（下单/撤单/平仓）与 `flat.py`，其余不变。
