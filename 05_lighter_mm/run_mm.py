@@ -284,10 +284,19 @@ class SymbolState:
         return (self.last_mid / ref - 1.0) * 1e4 if ref else 0.0
 
 
-def fetch_account(rest_base: str, account_index: int) -> dict:
-    """Public account read: collateral + signed position per market. No auth needed."""
+def fetch_account(rest_base: str, account_index: int, auth: str | None = None) -> dict:
+    """Account read: collateral + signed position per market.
+
+    The anonymous endpoint caches aggressively and was observed to omit an open position
+    for minutes (INTC reached 0.85 while this returned flat).  Passing a signed `auth`
+    token makes the read authenticated and fresh.
+    """
     import urllib.request
+    from urllib.parse import quote
     url = f"{rest_base}/api/v1/account?by=index&value={int(account_index)}"
+    if auth:
+        # the token is base64url-ish and contains + / = which must be escaped
+        url += "&auth=" + quote(auth, safe="")
     with urllib.request.urlopen(url, timeout=5) as r:
         data = json.loads(r.read())
     acc = (data.get("accounts") or [{}])[0]
@@ -581,6 +590,9 @@ class MarketMaker:
             st.pending_free_at[side] = now_ms + LATENCY_MS
             st.stats[f"cancel_{side}"] += 1
             return
+        if self.args.max_open_orders and len(st.orders) >= self.args.max_open_orders:
+            st.stats["open_order_skips"] += 1
+            return
         if self.args.live and self.live_available and self.live_available < price * size * 0.6:
             st.stats["margin_skips"] += 1
             return
@@ -694,6 +706,10 @@ def main() -> int:
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--tox-models", default="", help="override the toxicity model dir")
     ap.add_argument("--warmup", default="", help="dir with recorded merged books/prints to seed buffers")
+    ap.add_argument("--max-open-orders", type=int, default=0,
+                    help="cap resting orders per symbol (1 = single order in flight)")
+    ap.add_argument("--auth-poll", action="store_true",
+                    help="poll the account with a signed auth token (fresh data)")
     ap.add_argument("--pad-ticks", type=int, default=0,
                     help="quote this many ticks OUTSIDE the touch (0 = inside policy)")
     ap.add_argument("--spread-mode", choices=["tick", "ratio"], default="tick",
@@ -779,45 +795,60 @@ def main() -> int:
     account_index = int(os.environ.get("LIGHTER_ACCOUNT_INDEX", "0") or 0)
     rest_base = VENUES[a.venue]["rest"]
 
-    async def account_loop() -> None:
-        """Live inventory/equity from the venue, plus the loss kill switch.
+    auth_holder = {"token": None, "minted": 0.0}
 
-        Without this the live loop would never learn about fills (st.inv stays 0) and the
-        inventory cap would be decorative.
-        """
+    def _mint_auth() -> None:
+        if not (a.live and a.auth_poll and signer is not None):
+            return
+        try:
+            tok, err = signer.client.create_auth_token_with_expiry()
+            if err:
+                log.warning("auth token error: %s", err)
+                return
+            auth_holder["token"] = tok
+            auth_holder["minted"] = time.time()
+            log.info("auth token refreshed (len=%d)", len(tok))
+        except Exception:
+            log.exception("auth token mint failed")
+
+    async def account_loop() -> None:
+        """Live inventory/equity from the venue, plus the loss kill switch."""
         nonlocal start_eq
-        backoff = 3.0
+        backoff = 1.5 if a.auth_poll else 3.0
+        log.info("account loop started (auth=%s)", bool(a.auth_poll))
         while True:
-            await asyncio.sleep(backoff)
+            if a.auth_poll and time.time() - auth_holder["minted"] > 480:
+                await asyncio.to_thread(_mint_auth)
             try:
-                snap = await asyncio.to_thread(fetch_account, rest_base, account_index)
-                backoff = 3.0
+                snap = await asyncio.to_thread(fetch_account, rest_base, account_index,
+                                               auth_holder["token"])
+                backoff = 1.5 if a.auth_poll else 3.0
             except Exception as e:
-                # the account endpoint rate-limits (HTTP 429); back off instead of hammering
-                log.warning("account poll failed: %s (backoff %.0fs)", e, min(backoff * 1.5, 30.0))
+                log.warning("account poll failed: %s (backoff %.1fs)", e, min(backoff * 1.5, 30.0))
                 backoff = min(backoff * 1.5, 30.0)
+                await asyncio.sleep(backoff)
                 continue
+
             for sym, st in states.items():
                 new_inv = snap["positions"].get(st.p.market_id, 0.0)
                 if abs(new_inv - st.inv) > 1e-12:
-                    # the venue exposes no fill tape to a public key: approximate traded
-                    # volume from the 2 s position delta (both fills and partial closes)
                     delta = new_inv - st.inv
                     st.stats["vol_base"] += abs(delta)
                     st.stats["fill_events"] += 1
-                    if self.args.fill_log:
+                    if a.fill_log:
                         try:
-                            os.makedirs(self.args.fill_log, exist_ok=True)
+                            os.makedirs(a.fill_log, exist_ok=True)
                             rec = {"ts": int(time.time() * 1000),
                                    "venue": str(st.p.venue), "symbol": str(st.p.symbol),
                                    "delta": float(delta), "inv_after": float(new_inv),
                                    "mid": float(st.last_mid or 0.0)}
-                            with open(os.path.join(self.args.fill_log, f"{st.p.venue}.jsonl"), "a") as fh:
+                            with open(os.path.join(a.fill_log, f"{st.p.venue}.jsonl"), "a") as fh:
                                 fh.write(json.dumps(rec) + "\n")
                         except Exception:
                             log.exception("fill log write failed")
                 st.inv = new_inv
                 st.equity = snap["equity"]
+
             mm.live_equity = snap["equity"]
             mm.live_available = snap["available"]
             mm.live_orders = snap.get("orders", 0)
@@ -835,6 +866,7 @@ def main() -> int:
                     except Exception:
                         log.exception("flatten failed")
                 break
+            await asyncio.sleep(backoff)
 
     async def self_kill(st):
         try:
@@ -857,6 +889,8 @@ def main() -> int:
                     log.warning("%s: startup cancel_all failed", st0.p.symbol)
         task = asyncio.create_task(
             stream(a.venue, by_id.keys(), mm.on_book, mm.on_trade, stop_after_s=a.minutes * 60))
+        if a.live and a.auth_poll:
+            _mint_auth()
         acct = (asyncio.create_task(account_loop())
                 if a.live and account_index else None)
         while not task.done() and not mm.killed:

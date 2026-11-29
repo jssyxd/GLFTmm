@@ -57,6 +57,12 @@ while :; do
   [ -z "$state" ] && { echo "$(date -u +%FT%TZ) watchdog: empty state" >> "$LOG"; continue; }
   read -r gross coll <<< "$state"
   [ -z "$start_eq" ] && start_eq="$coll"
+  if [ "${WATCHDOG_SAMPLES:-0}" = "1" ]; then
+    echo "sample $(date -u +%FT%TZ) gross=$gross coll=$coll" >> "$LOG"
+  fi
+  if [ "${WATCHDOG_SAMPLES:-0}" = "1" ]; then
+    echo "sample $(date -u +%FT%TZ) gross=$gross coll=$coll" >> "$LOG"
+  fi
   breach=""
   python3 -c "import sys; sys.exit(0 if float('$gross') > float('$MAX_EXPOSURE_USD') else 1)" && breach="exposure"
   python3 -c "import sys; sys.exit(0 if float('$coll') < float('$start_eq') - float('$MAX_DRAWDOWN_USD') else 1)" && breach="${breach:-drawdown}"
