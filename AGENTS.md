@@ -2,7 +2,7 @@
 
 Single-operator HFT market-making repo (Chinese comments, English identifiers). It is **research + one live daemon**, not a library: the hot path is `02_rwa_tokenized_equity_mm/core/hyperliquid_sndk_live.py`, everything else feeds it (features, pricing math, regime classification) or evaluates it (backtest matrix, audit reports).
 
-Branch layout matters: `main` = market-making line (01/02/03 + shared). `tree-twin` = the abandoned pre-IPO cross-arb line (`04_preipo_cross_arb/`), which is **absent on main**. Do not assume files exist on both branches.
+Branch layout matters: `main` = all venue lines together (01/02/03/05 + shared). Each venue also has its own branch that carries **only** that venue's code: `hyperliquid` (02), `okx` (01 + experiments), `lrh` (Lighter-on-Robinhood), `lighter` (Lighter mainnet). Do not assume files exist on all branches.
 
 ## Project Overview
 

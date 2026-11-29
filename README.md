@@ -1,5 +1,10 @@
 # GLFTmm → Lighter / Robinhood-Chain 做市研究仓
 
+> **分支：Hyperliquid 线（`hyperliquid`）**
+> 本分支只保留 Hyperliquid 做市守护线：代码在 `02_rwa_tokenized_equity_mm/`。
+> Lighter / Lighter-on-Robinhood 线见 `lrh` 与 `lighter` 分支；OKX 线见 `okx` 分支；
+> 全部合在一起的主线在 `main`。凭证与部署见 `SECURITY.md` 与 `docs/sop/`。
+
 本仓库是**可复现的做市研究流水线**：录制 → 筛选 → 训练 → 部署 → 市场状态与滚动验证。
 代码在 `05_lighter_mm/`；证据在 `05_lighter_mm/ANALYSIS.md`、`05_lighter_mm/measurements/`、
 `artifacts/`（不入库）；对话记录在 `docs/dialogue/`。
