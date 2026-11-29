@@ -59,30 +59,36 @@ systemctl enable --now lighter-mm-intc.service
 
 ## 3. 标的筛选：只保留**有正 PnL 证据**的标的
 
-1. `screen.py --recordings data/raw`：用录制中位数重算 half-spread / depth / 1 s move，
+1. `05_lighter_mm/screen.py --recordings data/raw`：用录制中位数重算 half-spread / depth / 1 s move，
    淘汰深度 < $10k、半价差 < 0.25 bps 或 24 h 无成交的市场。
-2. `mm_ev.py`：按 `EV ≈ p_fill · (spread/2 − 冲击) − 费用` 重排；`EV ≤ 0` 的标的不入池。
-3. `toxicity.py`：闸门必须满足 `lift ≥ 3×`、`会话内 AUC ≥ 0.65`、测试正样本 ≥ 30，
+2. `05_lighter_mm/mm_ev.py`：按 `EV ≈ p_fill · (spread/2 − 冲击) − 费用` 重排；`EV ≤ 0` 的标的不入池。
+3. `05_lighter_mm/toxicity.py`：闸门必须满足 `lift ≥ 3×`、`会话内 AUC ≥ 0.65`、测试正样本 ≥ 30，
    否则该标的**不允许进入实盘报价**（可以录、可以训，不能交易）。
-4. `live_shortlist.py`：把模型闸门与经济性合并成 A/B/C 清单；只有 A 级进实盘。
+4. `05_lighter_mm/live_shortlist.py`：把模型闸门与经济性合并成 A/B/C 清单；只有 A 级进实盘。
 5. 实盘后以**账户 collateral 差**（真钱）复核；任何一腿为负且非噪声（≥3 腿同向），降级该标的。
 
 验收：清单里每个标的都能给出“模型指标 + 经济性指标 + 真实 PnL”三列证据，缺一列不得上线。
 
+**已入库的证据快照**：`docs/candidates.csv`（初筛清单）、`docs/measure/rh-sweep.json` 与
+`docs/measure/mainnet-sweep.json`（全市场横截面）、`docs/measure/22-horizon-scan.json`（H 扫描）、
+`docs/measure/25-ablation-h1s.json`（特征消融）、`docs/measure/26-vps-dryrun.md`（VPS dry-run）。
+它们由 `scripts/export_measure.py` 从 `params/params.json` 与 `artifacts/toxicity_all/report.json`
+整形导出——**只整形，不重新判级**，所以入库的数字不会和机器人实际交易用的参数打架。
+
 ## 4. 换交易所 / 换标的
 
-抽象边界在 `lighter_client.py`：
+抽象边界在 `05_lighter_mm/lighter_client.py`：
 
 | 概念 | 需要实现 |
 |---|---|
 | `VENUES[venue]` | `rest`、`ws`、`chain_id`、tick/精度来源 |
 | `parse_book/parse_trades` | 把该所帧规整成 `BookSnapshot` / `{ts_ms, price, size, usd, taker_side}` |
 | `stream()` | 订阅 + 重连；`on_book/on_trade` 可以是 sync 或 async |
-| `signer.py` | `place/cancel/cancel_all`（数量/价格按 10^decimals 取整）、`reduce_only` 平仓 |
-| `regime.py` | 该市场的交易时段与乘数 |
-| `params.py` | 费用、tick、`min_quote_amount`、库存上限 |
+| `05_lighter_mm/signer.py` | `place/cancel/cancel_all`（数量/价格按 10^decimals 取整）、`reduce_only` 平仓 |
+| `05_lighter_mm/regime.py` | 该市场的交易时段与乘数 |
+| `05_lighter_mm/params.py` | 费用、tick、`min_quote_amount`、库存上限 |
 
 其余模块（特征、毒性、回测、SOP）与交易所无关。新增一家所只需实现这 6 个接缝，
-`05_lighter_mm/tests/` 里的回放/合并/闸门测试可以直接复用。
+仓库根目录 `tests/` 里的回放/合并/闸门测试可以直接复用。
 
-验收：新所在 `book_replay.py` 下 `crossed=0 / dropped=0`，`run_mm --minutes 5`（dry）能出成交。
+验收：新所在 `05_lighter_mm/book_replay.py` 下 `crossed=0 / dropped=0`，`run_mm --minutes 5`（dry）能出成交。

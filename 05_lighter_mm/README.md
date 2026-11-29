@@ -28,7 +28,7 @@
 | 延迟（Standard） | maker 下单 200 ms / 撤改 **200 ms** / taker 300 ms；mainnet 撤改 300 ms | apidocs.lighter.xyz/docs/account-types（2026-11-27）；本仓库 `params.LATENCY_MS_BY_PROFILE` 建模，未经实测 |
 | 历史 L2 / 逐笔 | **不可得**：`/api/v1/trades`、`/candles`、`/fundings`、`/export` 在本机一律 `400 invalid param`；官方 Nautilus 文档亦称 order book history *Not supported by Lighter* | 实测 + 官方文档 |
 | 可用 REST | `markets`(仅 RH)、`orderBooks`、`orderBookDetails`、`orderBookOrders`、`recentTrades?limit<=100`、`exchangeStats`、`accountsByL1Address`、`apikeys` | 实测 |
-| 可用 WS | `order_book/{market_id}`、`trade/{market_id}`；`trades/`、`market_stats/` 频道不存在 | 实测 |
+| 可用 WS | `order_book/{market_id}`、`trade/{market_id}` 两个频道；`trades` 与 `market_stats` 频道不存在 | 实测 |
 | **盘口帧语义** | `subscribed/order_book` = **完整盘口**（INTC 248 档买 / 627 档卖，无 0 量）；`update/order_book` = **只有变化的档位**，`size` 是该价位的**绝对值**，`size=0` 表示删除；平均 3.7 档/帧，40–110 ms/帧 | 2026-11-26 直连 WS 实测。**行不是盘口**：拿 `b[0][0]` 当买一，点差会虚高 2–4 倍（见 §1.1） |
 | WS 归属 | 消息体里的 book **没有** `market_id`，只能从 `channel: "order_book:2054"` 解析 | 实测（这是原 recorder 第一版丢数据的原因） |
 | 计价 | RH = USDG，主网 = USDC | 官方文档 + 盘口 |
@@ -103,7 +103,7 @@ $$\delta_{\text{half}} \ge \max\Big(\underbrace{\max(\text{half\_floor},\ \text{
 - `k_bps`、`A_per_s` 由 `params.calibrate_glft()` 从录制成交流水拟合（log 强度对距离回归）；
   数据不足时退回默认值并在 `source` 里标注。
 
-`params.json` 每个标的包含：`half_floor_bps / q_max_usd / max_order_usd / cooldown_s /
+`params/params.json` 每个标的包含：`half_floor_bps / q_max_usd / max_order_usd / cooldown_s /
 sigma_1s_bps / toxic_up_thr / toxic_down_thr / verdict / reason / spread_pool_usd_day`。
 `verdict` 由 `screen.py` 的四条硬门槛决定（价差 ≥ max(6, 1.5×延迟缓冲)、≥500 笔/日、
 点差收入池 ≥ $500/日、前 5 档深度 ≥ 5×下单额）。
@@ -183,6 +183,15 @@ uv run --with numpy python 05_lighter_mm/mm_ev.py --top 25
 
 # 10) 两个回测引擎互相校验（只能更严，不能矛盾）
 python 05_lighter_mm/cross_check.py
+
+# 12) 已入库的证据快照（只整形，不重新判级）
+python3 scripts/export_measure.py --params params/params.json \
+  --tox-report artifacts/toxicity_all/report.json
+
+# 13) 特征消融（每个特征集在同一批事件上训练）
+uv run --with pandas --with numpy python 05_lighter_mm/toxicity.py \
+    --venue rh --symbols QQQ,NVDA,INTC --horizons 1 --ablate \
+    --ablate-out docs/measure/25-ablation-h1s.json
 ```
 
 ## 5. 数据需求（"需要什么额外数据、怎么拿"）
@@ -209,7 +218,7 @@ python 05_lighter_mm/cross_check.py
 
 ## 6. 与旧仓库业绩的关系
 
-`02_…/backtest/sndk_real_fills_20261102.csv`：247 笔、159 分钟、净 **−0.6217 USDC**、
+`02_rwa_tokenized_equity_mm/backtest/sndk_real_fills_20261102.csv`：247 笔、159 分钟、净 **−0.6217 USDC**、
 38.6% 胜率、均盈 +0.0087 / 均亏 −0.0131（Hyperliquid，1.5 bps maker 费）。
 这些数字**不能**平移到 Lighter：费率不同（0 vs 1.5 bps）、延迟不同（撤单 200 ms 起 vs 无）、
 盘口深度不同、标的不同。唯一可迁移的是"库存箱体 + 单边切断"这套风控结构。

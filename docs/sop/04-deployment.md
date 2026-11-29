@@ -191,7 +191,7 @@ systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-
 
 1. **启动先清场**：`run_mm` 在 `run()` 里先对每个 market `cancel_all`。
    否则上一次进程的挂单会累积（实测 4 笔堆积，导致重复成交风险）。
-2. **退出必平仓**：`ExecStopPost=flat.py`；`flat.py` 先 `cancel_all` 再 reduce-only IOC 平仓。
+2. **退出必平仓**：`ExecStopPost=flat.py`；`05_lighter_mm/flat.py` 先 `cancel_all` 再 reduce-only IOC 平仓。
 3. **IOC 的 `order_expiry` 必须为 0**；post-only 用 `-1`。传错会 `OrderExpiry is invalid`，
    而且**不会抛异常给策略**（订单被静默拒），退出时就会留仓。
 4. **平仓价必须穿价**：买用 `best_ask×1.01`，卖用 `best_bid×0.99`。
@@ -218,7 +218,7 @@ systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-
 | `SDK signature mismatch` | 旧 SDK 签名 | `(url, account, {idx: key})` |
 | `no running event loop` | signer 在 `asyncio.run` 外构造 | 在 `run()` 内构造 |
 | 下单 0 成交但 `place_*` 增长 | 报价贴 touch，队列末尾 | `--inside-ticks 1..2`；减少 `cancel_all` |
-| 退出后仍有持仓 | 平仓失败/被拒 | 查 `close position failed`；跑 `flat.py` |
+| 退出后仍有持仓 | 平仓失败/被拒 | 查 `close position failed`；跑 `05_lighter_mm/flat.py` |
 | 挂单越跑越多 | 启动未清场 | 启动 `cancel_all`（已内置） |
 | 同一标的两个进程 | 手工启动未停服务 | `pgrep -af run_mm.py`；只用 systemd |
 | `Restart` 频繁 | 参数/凭证错、OOM | `journalctl -u ... -n 100`；看 `MemoryMax` |
@@ -255,7 +255,7 @@ curl -s "https://api.rh.lighter.xyz/api/v1/account?by=index&value=$RH_ACCOUNT_IN
 - [ ] dry-run 2 分钟：闸门加载、warmup 加载、无 `step failed`
 - [ ] live 首 10 分钟：`ord ∈ {1,2,3,4}`、`|inv|×mid ≤ q_max×1.2`
 - [ ] 停止服务：`open_order_count=0`、`position=0`
-- [ ] `leg_summary.py` 能复算该腿 PnL（用账户 collateral 边界）
+- [ ] `05_lighter_mm/leg_summary.py` 能复算该腿 PnL（用账户 collateral 边界）
 - [ ] 连续运行 ≥2 小时 `NRestarts=0`、内存稳定
 - [ ] 日志里没有 `Traceback`（除可控的 margin skip）
 - [ ] 凭证文件 600，仓库与日志中无密钥
@@ -266,7 +266,7 @@ curl -s "https://api.rh.lighter.xyz/api/v1/account?by=index&value=$RH_ACCOUNT_IN
 
 - 改参数：编辑 unit → `daemon-reload` → `restart`（**不要**手工再起一个进程）。
 - 回滚模型：把 `artifacts/toxicity_models_nonrth` 换回上一版 → `restart`。
-- 完全停机：`systemctl disable --now lighter-mm-intc`，然后手工 `flat.py` 复核一次。
+- 完全停机：`systemctl disable --now lighter-mm-intc`，然后手工 `05_lighter_mm/flat.py` 复核一次。
 - 版本固定：部署前记录 `git rev-parse HEAD` 到日志首行；回滚即 checkout 该 commit 的 `05_lighter_mm/`。
 
 ---
@@ -280,7 +280,7 @@ curl -s "https://api.rh.lighter.xyz/api/v1/account?by=index&value=$RH_ACCOUNT_IN
 | 17:10 | 四腿轮转 0 成交（touch 队列） |
 | 18:05 | 加 `--inside-ticks 1`，单腿 3 次成交 ≈ $36 |
 | 18:50 | 三腿接力 + BOT 并行：RH 13 次成交 / $144 / 14.4×本金/小时 |
-| 19:05 | `lighter-mm-intc.service` 常驻，2.5 h 后 39 次成交 / $468 / 9.4×本金/小时 / cut 0.8 % |
+| 19:05 | `05_lighter_mm/deploy/lighter-mm-intc.service` 常驻，2.5 h 后 39 次成交 / $468 / 9.4×本金/小时 / cut 0.8 % |
 
 ---
 
@@ -288,4 +288,4 @@ curl -s "https://api.rh.lighter.xyz/api/v1/account?by=index&value=$RH_ACCOUNT_IN
 
 - 上游：SOP-03 产出的模型与门限、SOP-01 产出的预热数据。
 - 下游：SOP-05 的滚动复盘（按腿的 `cut` 与真实 PnL 反过来修订阈值）。
-- 换交易所：只需替换 `signer.py`（下单/撤单/平仓）与 `flat.py`，其余不变。
+- 换交易所：只需替换 `05_lighter_mm/signer.py`（下单/撤单/平仓）与 `05_lighter_mm/flat.py`，其余不变。

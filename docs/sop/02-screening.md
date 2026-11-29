@@ -8,10 +8,19 @@
 ## 1. 产出
 
 ```
-docs/measure/*-sweep.json        # 全市场横截面（含淘汰原因）
-docs/candidates_51.csv           # 初筛清单（快照级）
-artifacts/toxicity_all/report.*  # 模型闸门（SOP-03）
-artifacts/live_shortlist.json    # 最终 A/B/C 清单
+docs/measure/rh-sweep.json         # RH 链全市场横截面（含淘汰原因）
+docs/measure/mainnet-sweep.json     # 主网全市场横截面
+docs/candidates.csv                 # 初筛清单（快照级）
+artifacts/toxicity_all/report.*     # 模型闸门（SOP-03）
+artifacts/live_shortlist.json       # 最终 A/B/C 清单
+```
+
+`docs/measure/` 与 `docs/candidates.csv` 是**已入库的证据快照**，
+由 `scripts/export_measure.py` 从 `params/params.json` 重新导出（只做整形，不重新判级）：
+
+```bash
+python3 05_lighter_mm/screen.py --venues rh,mainnet --recordings data/raw
+python3 scripts/export_measure.py --params params/params.json
 ```
 
 每一行必须能回答三个问题：**模型有没有用？经济性够不够？真钱有没有验证过？**
@@ -86,11 +95,25 @@ python3 05_lighter_mm/live_shortlist.py \
 | EV | >0（含 255 ms 撤单延迟与费用） | 负 EV 不试 |
 | 模型 | lift≥3、AUC_ws≥0.65、n≥30 | SOP-03 |
 
-### 3.1 真实分层结果（2026-11-28）
+### 3.1 真实分层结果（2026-11-29）
 
-A：`rh:QQQ`（0.31 bps / 134k）、`rh:NVDA`（0.97 / 263k）、`rh:INTC`（1.76 / 247k）、`mainnet:BOT`（20.25 / 15k）
-B：`rh:XAG`（1.10 / 117k，n=30）、`rh:NEAR`（2.41 / 84k）
-C：`rh:SPY`（模型像样但正样本仅 16）、`mainnet:PENGU/SEI/CRWV/VARIATIONAL`（n<30 或深度不足）
+由 `live_shortlist.py --tox artifacts/toxicity_all/report.json --readiness /tmp/ml_readiness.json`
+产出（完整表在 `artifacts/live_shortlist.json`）：
+
+| 层 | 标的 | 说明 |
+|---|---|---|
+| A | `rh:SPY` `rh:XAG` `mainnet:CRWV` `rh:INTC` `rh:NVDA` `rh:QQQ` `rh:CRWV` `mainnet:PENGU` `mainnet:SEI` `rh:NEAR` `mainnet:BOT` | 模型过闸 ≥2 个 H（或单 H 且 n≥100）且经济性达标 |
+| B | 无 | 本轮没有"单 H 过闸、n=30–99、经济性达标"的标的 |
+| C | `mainnet:VARIATIONAL` `mainnet:KAITO` `mainnet:SHEIN` `mainnet:rhSPY_USDC` | 过闸但经济性不过（深度 2.1k/3.6k < $10k、无 readiness 行） |
+
+读表注意：
+
+1. **A 层的 `positives` 是"最佳 H 上的"正样本数**，门槛用的是各通过 H 的**最大值**。
+   `rh:SPY` 的 `positives=2` 但 `max_positives=75`（15 s H 上），所以仍进 A 层——
+   它的 H=15 才是真正的信号点，`run_mm` 会自己挑最短且过闸的那个。
+2. **这批数字随毒性模型重训而变**。2026-11-29 修复了 GK/Parkinson 波动率特征的
+   时间戳单位 bug（见 §4 坑 9），修复前那三列恒为 0，A 层只有 2 个标的。
+3. 池化 AUC 会跨时段放大，**只看会话内 AUC**（`auc_ws`）；`lift` 是稀有事件的正确刻度。
 
 ---
 
@@ -106,6 +129,7 @@ C：`rh:SPY`（模型像样但正样本仅 16）、`mainnet:PENGU/SEI/CRWV/VARIA
 | 6 | 逐笔极少的市场被判“可做” | 只看了盘口 | 加逐笔下限 1500 |
 | 7 | 正样本 16 的 SPY 被排进 A | 只看 AUC 与 lift | 加 `positives ≥30` 硬闸 |
 | 8 | 同一标的在 rh 与 mainnet 重复计数 | key 用 symbol | key 一律 `venue:symbol` |
+| 9 | A 层从 2 个标的跳到 11 个 | GK/Parkinson 波动率三列恒为 0（pandas 3 把重采样索引变成 `datetime64[us]`，`// 1_000_000` 得到的是**秒**而不是毫秒，as-of join 匹配不到任何东西） | 用 `as_unit("ms")` 显式取毫秒；`tests/test_toxicity_features.py` 锁死这个行为 |
 
 ---
 
@@ -113,7 +137,7 @@ C：`rh:SPY`（模型像样但正样本仅 16）、`mainnet:PENGU/SEI/CRWV/VARIA
 
 - [ ] 清单每行含：`venue:symbol / H* / AUC_ws / lift / positives / hs_bps / depth5$ / trades`
 - [ ] 淘汰表含原因码与采样时间
-- [ ] 与 `ANALYSIS.md` §3 的数字同口径（差 <5 %）
+- [ ] 与 `05_lighter_mm/ANALYSIS.md` §3 的数字同口径（差 <5 %）
 - [ ] A 级标的至少有 1 次 dry-run 的成交证据
 - [ ] A 级标的在实盘 ≥2 小时后，用账户 collateral 差复核 PnL
 - [ ] 任何“模型过闸但经济性不过”的标的都在 C 级，不得交易
@@ -125,7 +149,7 @@ C：`rh:SPY`（模型像样但正样本仅 16）、`mainnet:PENGU/SEI/CRWV/VARIA
 筛选层依赖两个 REST 端点：`markets()` 与 `orderbook(market_id)`。新增交易所时：
 
 1. 在 `lighter_client` 增加解析，保证 `Market` 字段齐全（`tick`、`min_base`、`min_quote`、`daily_ntl`）。
-2. `readiness.py` 的逐市场回放逻辑不变（只依赖 `iter_books`）。
+2. `05_lighter_mm/readiness.py` 的逐市场回放逻辑不变（只依赖 `iter_books`）。
 3. 费用模型：maker/taker ≠ 0 的所，必须把费用加进 `half_spread` 下限，否则 EV 全为正的假象。
 
 新所验收：同一套阈值在该所能筛出 ≥1 个 A 级标的，且 dry-run 有成交。

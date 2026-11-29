@@ -9,14 +9,14 @@
 ### 一、 核心审查项与代码穿透取证
 
 #### 1. 变量索引与挂单决策因果性（步骤 1 & 2）
-- **核验代码**：`W:\GLFTmm\experiments\matrix_backtest\matrix_engine.py` L45–L130
+- **核验代码**：`experiments/matrix_backtest/matrix_engine.py` L45–L130
 - **取证事实**：
   在主事件循环中，第 `i` 个 Tick 的保留价格与挂单仅允许读取：
   `curr_p = prices[i]`, `curr_ofi = ofis[i]`, `curr_vol = vols[i]`。
   所有特征序列严格通过纯因果滚动窗口生成，**无 `.bfill()`，无未来数据泄漏**。
 
 #### 2. 撮合触发时间线隔离（步骤 3：反同 Bar 穿越）
-- **核验代码**：`matrix_engine.py` L135–L175
+- **核验代码**：`experiments/matrix_backtest/matrix_engine.py` L135–L175
 - **取证事实**：
   撮合严格依赖第 `i + 1` 个外部 Tick：
   `next_p = prices[i + 1]`, `next_side = sides[i + 1]`。

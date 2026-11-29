@@ -89,7 +89,13 @@ def vol_terms(bdf):
     co = np.log(np.maximum(cl, EPS) / np.maximum(op, EPS)) ** 2
     park = hl / (4.0 * LN2)                       # sigma^2 per second (Parkinson)
     gk = 0.5 * hl - (2.0 * LN2 - 1.0) * co        # sigma^2 per second (Garman-Klass)
-    sec_ts = np.asarray(ohlc.index.astype("int64")) // 1_000_000
+    # second-resolution timestamps in MILLISECONDS, the unit every other
+    # timestamp in this module uses.  Do not derive it from the dtype of the
+    # resampled index: pandas 3 keeps datetime64[us] here (pandas 2 kept
+    # datetime64[ns]), so a fixed // 1_000_000 yields seconds under pandas 3
+    # and the as-of join against q (ms) silently matches nothing -- which made
+    # all three vol features identically zero.
+    sec_ts = np.asarray(ohlc.index.as_unit("ms").astype("int64"))
     return sec_ts, park, gk
 
 
@@ -203,9 +209,33 @@ FEATURES = ["side_sign", "log_usd", "ofi_1s", "ofi_5s", "ofi_30s", "n_tr_5s", "n
             "spread_bps", "obi_top1", "obi_top5", "log_depth_ratio5", "rv_15s",
             "ret_1s", "ret_5s", "ret_30s", "since_trade_ms"]
 
+# Feature families the ablation in SOP-03 §2.1 cuts.  The three OFI/vol groups are
+# the ones the doc claims are (in)significant; everything else is kept in every set.
+OFI_TRADE = ["ofi_1s", "ofi_5s", "ofi_30s"]
+OFI_BOOK = ["bk_ofi_1s", "bk_ofi_5s", "bk_ofi_30s"]
+VOL_GK = ["sig_park_15s", "sig_gk_15s", "sig_gk_60s"]
+
+ABLATION_SETS = {
+    "full": [],
+    "no_book_ofi": OFI_BOOK,
+    "no_book_ofi_no_vol": OFI_BOOK + VOL_GK,
+    "only_book_ofi": OFI_TRADE + VOL_GK,
+    "only_vol": OFI_TRADE + OFI_BOOK,
+}
+
+
+def feature_set(name: str) -> list[str]:
+    """Features kept for one ablation set (drops = the families removed)."""
+    if name not in ABLATION_SETS:
+        raise KeyError(f"unknown ablation set {name!r}; known: {sorted(ABLATION_SETS)}")
+    drop = set(ABLATION_SETS[name])
+    return [f for f in FEATURES if f not in drop]
+
 
 def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: bool = False,
-              save_dir: str | None = None, k_bps: float | None = None) -> dict:
+              save_dir: str | None = None, k_bps: float | None = None,
+              features: list[str] | None = None) -> dict:
+    feats = list(features) if features else FEATURES
     out = {"symbol": symbol, "venue": venue, "horizon_s": h, "rows": int(len(g))}
     y_all = g[f"toxic_{h}s"]
     if len(g) < MIN_ROWS and not allow_small:
@@ -224,9 +254,16 @@ def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: boo
         out["skipped"] = f"split degenerate train={len(tr)} test={len(te)}"
         return out
 
-    Xtr = tr[FEATURES].to_numpy(float)
-    Xte = te[FEATURES].to_numpy(float)
-    booster = gbdt.StumpBooster().fit(Xtr, ytr, Xte, yte, FEATURES)
+    Xtr = tr[feats].to_numpy(float)
+    Xte = te[feats].to_numpy(float)
+    booster = gbdt.StumpBooster().fit(Xtr, ytr, Xte, yte, feats)
+    # how often each feature was actually picked as a split: the booster is greedy
+    # (one stump per round, best gain wins), so a feature can be dropped without
+    # changing the model at all if another one always out-gains it.
+    usage: dict[str, int] = {}
+    for t in booster.trees:
+        name = feats[t["f"]] if t["f"] < len(feats) else f"f{t['f']}"
+        usage[name] = usage.get(name, 0) + 1
     p = booster.predict_proba(Xte)
     base = float(yte.mean())
     thr, metrics = T.pick_threshold(yte, p, target_precision=max(0.45, 3.0 * base), min_recall=0.20)
@@ -242,7 +279,7 @@ def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: boo
         "recall": round(float(metrics.get("recall", 0.0)), 4),
         "met_bar": bool(metrics.get("met_bar")),
         "lift": round(float(metrics.get("precision", 0.0)) / max(base, 1e-9), 3),
-        "features": FEATURES, "usable": False,
+        "features": feats, "feature_usage": usage, "usable": False,
     })
     mk = te[f"markout_{h}s"].to_numpy(float)
     order = np.argsort(p)
@@ -267,7 +304,8 @@ def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: boo
                                  "auc_ws": out.get("auc_within_session"),
                                  "lift": out.get("lift"), "positives": out.get("positives"),
                                  "recall": out.get("recall"), "pass_rate": out.get("pass_rate"),
-                                 "usable": out.get("usable"), "features": FEATURES,
+                                 "usable": out.get("usable"), "features": feats,
+                                 "feature_usage": usage,
                                  "trained_at_ms": int(__import__("time").time() * 1000)})
         out["model_path"] = path
     out["usable"] = bool(
@@ -324,6 +362,11 @@ def main() -> int:
     ap.add_argument("--only-open-sessions", action="store_true",
                     help="drop rows in sessions where the venue rule forbids quoting "
                          "(weekend/holiday); a gate trained on them is diluted to noise")
+    ap.add_argument("--ablate", action="store_true",
+                    help="feature ablation instead of a production model: train every "
+                         "ABLATION_SETS on the same events and write one JSON")
+    ap.add_argument("--ablate-out", default="",
+                    help="output file for --ablate (default <out>/ablation.json)")
     a = ap.parse_args()
     horizons = [int(x) for x in a.horizons.split(",") if x.strip()]
 
@@ -345,6 +388,48 @@ def main() -> int:
             kept = int(allow.sum())
             g = g[allow].reset_index(drop=True)
             print(f"{sym}: open-session filter kept {kept}/{len(allow)} rows", flush=True)
+        if a.ablate:
+            h = horizons[0]
+            sets = {}
+            for name in ABLATION_SETS:
+                res = train_one(g, sym, a.venue, h, a.allow_small,
+                                k_bps=meta.get("k_bps"), features=feature_set(name))
+                res.pop("features", None)
+                sets[name] = {"dropped": ABLATION_SETS[name], "kept": feature_set(name),
+                              "auc": res.get("auc"), "auc_within_session": res.get("auc_within_session"),
+                              "lift": res.get("lift"), "positives": res.get("positives"),
+                              "rows": res.get("rows"), "test_rows": res.get("test_rows"),
+                              "train_rows": res.get("train_rows"),
+                              "test_base": res.get("test_base"),
+                              "feature_usage": res.get("feature_usage"),
+                              "skipped": res.get("skipped")}
+                print(f"{sym:8s} {name:22s} auc={res.get('auc')} auc_ws={res.get('auc_within_session')} "
+                      f"lift={res.get('lift')} {res.get('skipped','')}", flush=True)
+            out = {"symbol": sym, "venue": a.venue, "horizon_s": h, "k_bps": meta.get("k_bps"),
+                   "tick_bps": meta.get("tick_bps"),
+                   "rows": int(len(g)), "sets": sets}
+            path = a.ablate_out or os.path.join(a.out, f"{a.venue}_{sym.replace('/', '_')}_ablation.json")
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            blob = {}
+            if os.path.exists(path):
+                try:
+                    with open(path) as fh:
+                        blob = json.load(fh)
+                except Exception:
+                    blob = {}
+            blob[sym] = out
+            blob["_meta"] = {
+                "venue": a.venue, "horizon_s": h, "root": a.root,
+                "sessions": a.sessions, "only_open_sessions": a.only_open_sessions,
+                "features_total": len(FEATURES),
+                "ablated_at_ms": int(__import__("time").time() * 1000),
+                "command": f"toxicity.py --venue {a.venue} --symbols "
+                           f"{a.symbols} --horizons {a.horizons} --ablate",
+            }
+            with open(path, "w") as fh:
+                json.dump(blob, fh, indent=1)
+            print(f"[ablate] wrote {path}", flush=True)
+            continue
         for h in horizons:
             res = train_one(g, sym, a.venue, h, a.allow_small,
                             save_dir=(a.save_models or None), k_bps=meta.get("k_bps"))

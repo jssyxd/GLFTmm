@@ -9,7 +9,7 @@
 ### 一、 核心审查项与压力测试取证
 
 #### 1. 手续费内生化硬门槛核验
-- **核验代码**：`W:\GLFTmm\shared\glft_engine\glft_solver.py` L55–L68 & `matrix_engine.py` L105–L115
+- **核验代码**：`shared/glft_engine/glft_solver.py` L55–L68 & `experiments/matrix_backtest/matrix_engine.py` L105–L115
 - **取证事实**：
   做市半利差强制执行底盘门槛：
   $$\delta_{\text{half}} \ge \max\left(\delta_{\text{GLFT}}, \text{Fee}_{\text{maker}} \times 2.0, \text{Min\_Tick}\right)$$

@@ -1,7 +1,7 @@
 # deploy/ — VPS 运行单元（dry-run 默认，live 需人工确认）
 
 本目录放 `systemd` 单元模板，目标机为交易 VPS（`vps-trade`，1 vCPU / 960 MB）。
-**默认是 dry-run**：`run_mm.py` 不带 `--live` 只做纸面成交，不发送任何真实订单。
+**默认是 dry-run**：`05_lighter_mm/run_mm.py` 不带 `--live` 只做纸面成交，不发送任何真实订单。
 
 ## 安装（dry-run）
 

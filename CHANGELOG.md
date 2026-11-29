@@ -2,7 +2,7 @@
 
 > **发布版本**: `v2.1.0-production-defensive`  
 > **更新时间**: 2026-11-02 21:05 (UTC+8)  
-> **生效目标**: VPS `losangeles (VPS_B_IP_REDACTED)` 生产实盘 `hyperliquid-sndk.service`  
+> **生效目标**: VPS `losangeles (VPS_B_IP_REDACTED)` 生产实盘 `02_rwa_tokenized_equity_mm/core/hyperliquid-sndk.service`  
 > **审计与合规基准**: [quant-research-constitution (量化研发总宪法)](https://github.com/jssyxd/quant-research-constitution)  
 
 ---
@@ -22,7 +22,7 @@
 ## 🛠️ P0 ~ P4 级核心更新清单 (Changelog Items)
 
 ### [P0] 接入 LightGBM 毒性门控在线实时推理 (In-Loop Toxicity Gate)
-- **改动文件**: `02_rwa_tokenized_equity_mm/core/hyperliquid_sndk_live.py` & `models/lgbm_toxicity_gate_SNDK.txt`
+- **改动文件**: `02_rwa_tokenized_equity_mm/core/hyperliquid_sndk_live.py` & `02_rwa_tokenized_equity_mm/models/lgbm_toxicity_gate_SNDK.txt`
 - **实现细节**:
   - 从主网前 247 笔真实成交流水提取因果特征（相对均线乖离 `px_rel`、微观波动 `vol_10`、吃单量 `sz`、方向 `side`），训练出专用于 `xyz:SNDK` 的轻量二分类模型；
   - 在主事件循环中，每次报价前以纯因果特征执行毫秒级前向推理（单次推理耗时 $< 0.5\text{ ms}$）；
