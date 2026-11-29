@@ -476,7 +476,15 @@ class MarketMaker:
         inv_usd = st.inv * mid
         q = P.quote_pair(p, mid, inv_usd, sigma, p_up, p_down, sess.spread_mult, bb, ba,
                      inside_ticks=self.args.inside_ticks)
-        if self.args.spread_mode == "ratio" and ba > bb:
+        if self.args.pad_ticks:
+            # quote OUTSIDE the touch: with a 1-tick spread cost that is larger than the
+            # half-spread on tight names, being first in the queue is not worth the edge
+            bid_p = p.round_price(bb - self.args.pad_ticks * p.tick, "bid")
+            ask_p = p.round_price(ba + self.args.pad_ticks * p.tick, "ask")
+            if 0 < bid_p < ask_p:
+                q["bid"], q["ask"] = bid_p, ask_p
+                st.stats["pad_quotes"] += 1
+        elif self.args.spread_mode == "ratio" and ba > bb:
             # quote at alpha of the venue spread from each touch (still post-only) instead
             # of a fixed tick inside; on a 4 bps market one tick is noise, alpha is not
             sp = ba - bb
@@ -686,6 +694,8 @@ def main() -> int:
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--tox-models", default="", help="override the toxicity model dir")
     ap.add_argument("--warmup", default="", help="dir with recorded merged books/prints to seed buffers")
+    ap.add_argument("--pad-ticks", type=int, default=0,
+                    help="quote this many ticks OUTSIDE the touch (0 = inside policy)")
     ap.add_argument("--spread-mode", choices=["tick", "ratio"], default="tick",
                     help="tick = touch + inside_ticks; ratio = alpha of the venue spread")
     ap.add_argument("--alpha", type=float, default=0.33,
@@ -798,13 +808,14 @@ def main() -> int:
                     if self.args.fill_log:
                         try:
                             os.makedirs(self.args.fill_log, exist_ok=True)
+                            rec = {"ts": int(time.time() * 1000),
+                                   "venue": str(st.p.venue), "symbol": str(st.p.symbol),
+                                   "delta": float(delta), "inv_after": float(new_inv),
+                                   "mid": float(st.last_mid or 0.0)}
                             with open(os.path.join(self.args.fill_log, f"{st.p.venue}.jsonl"), "a") as fh:
-                                fh.write(json.dumps({"ts": int(time.time() * 1000),
-                                                     "venue": st.p.venue, "symbol": st.p.symbol,
-                                                     "delta": delta, "inv_after": new_inv,
-                                                     "mid": st.last_mid}) + "\n")
+                                fh.write(json.dumps(rec) + "\n")
                         except Exception:
-                            pass
+                            log.exception("fill log write failed")
                 st.inv = new_inv
                 st.equity = snap["equity"]
             mm.live_equity = snap["equity"]
