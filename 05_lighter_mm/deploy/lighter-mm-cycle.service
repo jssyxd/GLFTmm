@@ -1,0 +1,21 @@
+[Unit]
+Description=Lighter MM live cycle rh:QQQ->NVDA->INTC (one symbol at a time, 15 min each)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/lighter-mm
+EnvironmentFile=/root/.lighter-rh.env
+Environment=LEG_MIN=15
+ExecStart=/bin/bash 05_lighter_mm/live_cycle.sh
+Restart=always
+RestartSec=30
+ExecStopPost=/bin/bash -lc '/root/.local/bin/uv run --quiet --with lighter-sdk python 05_lighter_mm/flat.py rh QQQ,NVDA,INTC'
+TimeoutStopSec=60
+MemoryMax=450M
+StandardOutput=append:/opt/lighter-mm/data/live/cycle_service.log
+StandardError=append:/opt/lighter-mm/data/live/cycle_service.log
+
+[Install]
+WantedBy=multi-user.target

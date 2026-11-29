@@ -713,12 +713,16 @@ def main() -> int:
         inventory cap would be decorative.
         """
         nonlocal start_eq
+        backoff = 3.0
         while True:
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(backoff)
             try:
                 snap = await asyncio.to_thread(fetch_account, rest_base, account_index)
+                backoff = 3.0
             except Exception as e:
-                log.warning("account poll failed: %s", e)
+                # the account endpoint rate-limits (HTTP 429); back off instead of hammering
+                log.warning("account poll failed: %s (backoff %.0fs)", e, min(backoff * 1.5, 30.0))
+                backoff = min(backoff * 1.5, 30.0)
                 continue
             for sym, st in states.items():
                 new_inv = snap["positions"].get(st.p.market_id, 0.0)
