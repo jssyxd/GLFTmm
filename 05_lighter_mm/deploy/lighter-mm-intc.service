@@ -12,7 +12,7 @@ ExecStart=/root/.local/bin/uv run --quiet --with websockets --with numpy --with 
     python 05_lighter_mm/run_mm.py --venue rh --symbols INTC \
     --minutes 1440 --live \
     --max-order-usd 10.5 --q-max-usd 10.5 --max-loss-usd 4 \
-    --simple-requote --inside-ticks 1 --requote-min-ms 2000 \
+    --simple-requote --inside-ticks 1 --requote-min-ms 2500 \
     --tox-gate-ms 1500 \
     --tox-models /opt/lighter-mm/artifacts/toxicity_models_nonrth \
     --warmup /opt/lighter-mm/warmup
