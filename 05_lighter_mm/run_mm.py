@@ -484,10 +484,23 @@ class MarketMaker:
             return
         if price <= 0:
             if cur:
-                await self.signer.cancel(cur)
-                st.orders.pop(side, None)
-                st.pending_free_at[side] = now_ms + LATENCY_MS
-                st.stats[f"cancel_{side}"] += 1
+                # SDK 1.0's place() returns a tx hash, not an order index, so per-order
+                # cancel raises ValueError; and every such error also burned a request.
+                # cancel_all is the only reliable path here.
+                try:
+                    if self.args.simple_requote:
+                        await self.signer.cancel_all(p.market_id)
+                        st.orders.clear()
+                        st.stats["cancel_all"] += 1
+                    else:
+                        await self.signer.cancel(cur)
+                        st.orders.pop(side, None)
+                        st.pending_free_at[side] = now_ms + LATENCY_MS
+                        st.stats[f"cancel_{side}"] += 1
+                except Exception:
+                    await self.signer.cancel_all(p.market_id)
+                    st.orders.clear()
+                    st.stats["cancel_all"] += 1
             return
         if cur is not None:
             if abs(cur.price - price) < 2 * p.tick - 1e-12:
@@ -499,7 +512,13 @@ class MarketMaker:
                 self._dirty_at[p.market_id] = now_ms
                 st.stats["cancel_all"] += 1
                 return
-            await self.signer.cancel(cur)
+            try:
+                await self.signer.cancel(cur)
+            except Exception:
+                await self.signer.cancel_all(p.market_id)
+                st.orders.clear()
+                st.stats["cancel_all"] += 1
+                return
             st.orders.pop(side, None)
             st.pending_free_at[side] = now_ms + LATENCY_MS
             st.stats[f"cancel_{side}"] += 1
