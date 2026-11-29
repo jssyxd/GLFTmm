@@ -58,7 +58,7 @@ for book in iter_books(book_replay.book_files("data/raw", "rh", "INTC")):
 
 第一条规则就是之前那批数据的问题根源：旧 recorder 把每帧**截断到 20 档再当整本写盘**，
 于是增量行的 `b[0]` 只是"变化档位里最高的那个"，用它算点差会把 INTC 的 3.98 bps 记成 7.96 bps。
-旧格式录制已隔离到 `data/raw_legacy_v1/`（`data/` 不入库），只用于对照，不再用于训练或判级。
+旧格式录制已删除（`data/` 不入库），不再用于对照、训练或判级。
 
 ## 2. 与 NautilusTrader 官方适配器的关系（重要）
 
