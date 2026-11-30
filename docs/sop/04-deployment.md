@@ -145,6 +145,30 @@ dry-run 判定：`place_buy/place_sell > 0`、`tox_checks > 0`、无 `step faile
 
 ## 3. 实盘服务单元（推荐形态）
 
+> **线上实跑的是 `05_lighter_mm/deploy/lighter-mm-cycle.service`**（`live_cycle.sh`）：
+> A 层名单 + INTC 的**轮转**，一条腿一个标的，腿尾强制平仓（$20 账户只够一组双边报价）。
+> 单标的常驻形态（`lighter-mm-intc.service`）见下。
+
+轮转的标的与各自的报价宽度（`live_cycle.sh` 的 `LEGS`）：
+
+| 腿 | 场所/标的 | 报价策略 | 毒性闸门 |
+|---|---|---|---|
+| 1 | rh:CRWV | `--inside-ticks 1` | H=5s（auc_ws 0.883 / lift 10.5 / n=31） |
+| 2 | rh:NVDA | `--inside-ticks 1` | H=1s（0.889 / 19.9 / 234） |
+| 3 | rh:XAG | `--inside-ticks 1` | H=1s（0.960 / 61.0 / 20） |
+| 4 | rh:INTC | `--inside-ticks 0 --pad-ticks 1`（报价放到 touch 外一 tick） | H=5s（0.905 / 8.2 / 21） |
+| 5 | mainnet:VARIATIONAL | `--inside-ticks 1` | H=1s（0.900 / 136.8 / 24） |
+
+两条硬规则：
+
+- **没有过闸门的标的不做**：`mainnet:CRWV`（测试段正样本 3/8）和 `mainnet:rhSPY/USDC`
+  （正样本 1/18，模型被拒训）都不在轮转里——没有闸门就没有逆向选择保护，
+  等于裸做市。
+- **INTC 的点差低于延迟门槛**（3.51 bps，筛选器判 REJECT），所以它的报价比地板再宽一 tick：
+  `--inside-ticks 0`（不贴 touch 抢队列）+ `--pad-ticks 1`（挂到 touch 外一 tick），
+  成交需要真实的价格移动才发生。
+
+
 ```ini
 [Unit]
 Description=Lighter MM live rh:INTC (toxicity gate, 1-tick price improvement)
