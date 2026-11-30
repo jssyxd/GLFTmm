@@ -187,7 +187,7 @@ systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-
 
 ---
 
-## 4. 运行期必须成立的 9 条不变量
+## 4. 运行期必须成立的 11 条不变量
 
 1. **启动先清场**：`run_mm` 在 `run()` 里先对每个 market `cancel_all`。
    否则上一次进程的挂单会累积（实测 4 笔堆积，导致重复成交风险）。
@@ -204,6 +204,14 @@ systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-
    （账户级 `pending_order_count` 是桩，恒 0）。
 8. **止损是硬闸**：`--max-loss-usd`，权益低于起始 −X 就 `cancel_all` + 平仓 + 退出。
 9. **失效安全**：WS 30 s 无帧即重连（指数退避上限 60 s）；进程崩溃由 `Restart=always` 拉起。
+10. **保证金只卡加仓方向**：减仓单必须永远放行。持仓的保证金吃掉可用余额后，
+    如果减仓单也被同一个 `available < price×size×0.6` 拦住，机器人就**既不能报价也不能减仓**，
+    仓位卡死（实测 rh:INTC 卡住 9.6 h：`+0.4455`、盘口 0 挂单、`margin_skips` 每秒递增）。
+    见 `run_mm.order_adds_inventory`。
+11. **`--max-order-usd` 必须真的生效**：`quote_pair()` 按 `p.max_order_usd` 定单量，
+    命令行只传进 `SymbolState` 的话这个参数是死的，实际每张报价按 `params.json` 的 12 美元发，
+    保证金门槛也跟着按 12 算（实测 `$12` 而非 `$10.5`，门槛 $7.20 vs 可用 $6.67 → 全部跳过）。
+    现在 `--max-order-usd` 默认 0（= 用 `params.json`），给了就覆盖 `p.max_order_usd`。
 
 ---
 
@@ -222,6 +230,9 @@ systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-
 | 挂单越跑越多 | 启动未清场 | 启动 `cancel_all`（已内置） |
 | 同一标的两个进程 | 手工启动未停服务 | `pgrep -af run_mm.py`；只用 systemd |
 | `Restart` 频繁 | 参数/凭证错、OOM | `journalctl -u ... -n 100`；看 `MemoryMax` |
+| 持仓卡住不动、盘口 0 挂单、`margin_skips` 疯涨 | 减仓单被保证金预检一起拦了 | 保证金只约束加仓方向（`order_adds_inventory`）；`systemctl restart` → `ExecStopPost` 平仓 |
+| `margin_skips` 持续增长但 `available` 看着够 | 单量按 `params.json` 的 12 美元算，不是命令行给的 | `--max-order-usd` 生效（见不变量 11） |
+| 报价宽度明显小于 `half_floor_bps` | `--inside-ticks` 的价格改进把报价拉到贴 touch，地板被越过 | 用 `params.json` 的 `half_floor_bps` 对账；必要时 `--inside-ticks 0` |
 
 ---
 

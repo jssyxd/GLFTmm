@@ -336,6 +336,17 @@ class SymbolState:
         return (self.last_mid / ref - 1.0) * 1e4 if ref else 0.0
 
 
+def order_adds_inventory(side: str, inv: float) -> bool:
+    """True if placing this order would increase the absolute inventory.
+
+    A buy adds to a long (or flattens a short), a sell adds to a short (or
+    flattens a long).  Only the adding direction needs free collateral.
+    """
+    if side == "buy":
+        return inv >= 0
+    return inv <= 0
+
+
 def fetch_account(rest_base: str, account_index: int, auth: str | None = None) -> dict:
     """Account read: collateral + signed position per market.
 
@@ -652,7 +663,14 @@ class MarketMaker:
         if self.args.max_open_orders and len(st.orders) >= self.args.max_open_orders:
             st.stats["open_order_skips"] += 1
             return
-        if self.args.live and self.live_available and self.live_available < price * size * 0.6:
+        # Only an order that ADDS inventory needs free collateral.  A reducing order
+        # frees margin, so holding it to the same test is a deadlock: once the
+        # position's margin eats the available balance, the bot can neither quote
+        # nor place the order that would shrink the position (seen on rh:INTC,
+        # stuck for hours with +0.4455 INTC and 0 orders on the book).
+        if (order_adds_inventory(side, st.inv)
+                and self.args.live and self.live_available
+                and self.live_available < price * size * 0.6):
             st.stats["margin_skips"] += 1
             return
         o = Order(market_id=p.market_id, symbol=p.symbol, side=side, price=price, size=size,
@@ -761,7 +779,8 @@ def main() -> int:
     ap.add_argument("--loop-ms", type=int, default=200)
     ap.add_argument("--requote-min-ms", type=int, default=1200,
                     help="min interval between cancel+place on one side (tx budget)")
-    ap.add_argument("--max-order-usd", type=float, default=12.0)
+    ap.add_argument("--max-order-usd", type=float, default=0.0,
+                    help="override per-market order size in USD (0 = params.json)")
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--tox-models", default="", help="override the toxicity model dir")
     ap.add_argument("--warmup", default="", help="dir with recorded merged books/prints to seed buffers")
@@ -827,9 +846,14 @@ def main() -> int:
                                size_decimals=m.size_decimals, tick_bps=m.tick_bps(),
                                min_quote_usd=m.min_quote_amount, min_base=m.min_base_amount)
         bucket = P.vpin_bucket_usd(reg[s].daily_ntl)
-        st = SymbolState(p, a.max_order_usd, dry=not a.live, vpin_bucket_usd=bucket)
+        # quote_pair() sizes the order from p.max_order_usd, so the flag has to be
+        # applied to the params -- passing it only to SymbolState left it unused
+        # and every quote went out at the params.json size (12.0) instead.
+        if a.max_order_usd:
+            p.max_order_usd = a.max_order_usd
         if a.q_max_usd:
             p.q_max_usd = a.q_max_usd
+        st = SymbolState(p, p.max_order_usd, dry=not a.live, vpin_bucket_usd=bucket)
         st.tox_dir_override = a.tox_models or None
         st.no_tox = a.no_tox
         st.load_models(a.artifacts)
