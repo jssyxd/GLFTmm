@@ -84,16 +84,19 @@ def test_grvt_commodity_and_crypto_stay_24_7():
 def test_grvt_equity_set_matches_the_venue_classification():
     # GRVT_EQUITY_BASES is a hand copy of the venue's own asset_class list; a new
     # equity perp on the venue must not silently fall back to CONT_24_7.
+    #
+    # The venue list is read from the committed fixture, not from
+    # 05_lighter_mm/params/params_grvt.json: that path is gitignored, so a test
+    # bound to it passes only in a workspace that happens to have screened the
+    # venue and fails in every fresh clone and CI run. The fixture is the
+    # snapshot the copy was taken from; regenerate it with the command in
+    # tests/fixtures/grvt_equity_bases.json when the venue adds an equity perp.
     import json
     import os
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    path = os.path.join(root, "05_lighter_mm", "params", "params_grvt.json")
+    path = os.path.join(root, "tests", "fixtures", "grvt_equity_bases.json")
     with open(path) as fh:
-        params = json.load(fh)
-    venue_equity = {
-        m["symbol"].split("_", 1)[0]
-        for m in (params.get("markets") or {}).values()
-        if (m.get("extra") or {}).get("asset_class") == "EQUITY"
-    }
-    assert venue_equity == set(regime.GRVT_EQUITY_BASES)
+        fixture = json.load(fh)
+    assert set(fixture["bases"]) == set(regime.GRVT_EQUITY_BASES)
+    assert len(set(regime.GRVT_EQUITY_BASES)) == len(regime.GRVT_EQUITY_BASES)
 

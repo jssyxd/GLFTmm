@@ -297,6 +297,17 @@ def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: boo
         w = sum(v["n"] for v in per.values())
         out["auc_within_session"] = round(sum(v["auc"] * v["n"] for v in per.values()) / w, 4)
         out["min_session_auc"] = round(min(v["auc"] for v in per.values()), 4)
+    # The verdict must be computed before the model is written: the saved meta
+    # carries `usable`, and the live loader reads it from the file. Computing it
+    # after booster.save() wrote the placeholder False made every saved model
+    # claim to be unusable.
+    out["usable"] = bool(
+        out.get("met_bar")
+        and out.get("lift", 0) >= 3.0
+        and out.get("auc_within_session", 0) >= 0.65
+        and out.get("min_session_auc", 0) >= 0.50
+        and out.get("pass_rate", 1) < 0.35
+        and out.get("recall", 0) >= 0.20)
     if save_dir:
         os.makedirs(save_dir, exist_ok=True)
         path = os.path.join(save_dir, f"{venue}_{symbol.replace('/', '_')}_{h}s.json")
@@ -308,13 +319,6 @@ def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: boo
                                  "feature_usage": usage,
                                  "trained_at_ms": int(__import__("time").time() * 1000)})
         out["model_path"] = path
-    out["usable"] = bool(
-        out.get("met_bar")
-        and out.get("lift", 0) >= 3.0
-        and out.get("auc_within_session", 0) >= 0.65
-        and out.get("min_session_auc", 0) >= 0.50
-        and out.get("pass_rate", 1) < 0.35
-        and out.get("recall", 0) >= 0.20)
     return out
 
 
