@@ -223,6 +223,16 @@ LABELS = ["y_up", "y_down"]
 
 def load_dataset(root: str, venue: str, symbol: str, **kw) -> pd.DataFrame:
     bdf, tdf = load_recording(root, venue, symbol)
+    return build_dataset(bdf, tdf, symbol, **kw)
+
+
+def build_dataset(bdf, tdf, symbol: str, **kw) -> pd.DataFrame:
+    """The same dataset load_dataset builds, from an already-loaded recording.
+
+    A caller that needs the raw frames as well (the toxicity events) would
+    otherwise parse the recording twice: the JSONL parse is the expensive part
+    of a symbol, so a second pass over it dominates the run.
+    """
     if bdf.empty:
         return build(bdf, tdf, symbol, **kw)
     # k must clear the venue's price grid, otherwise a single tick move trips the

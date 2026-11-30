@@ -239,11 +239,14 @@ def purge_cross_window(ts: np.ndarray, boundaries: np.ndarray, horizon_ms: int,
 
 
 def load_symbol_data(cfg: Config, symbol: str) -> SymbolData:
-    direction = F.load_dataset(cfg.root, cfg.venue, symbol, grid_ms=cfg.grid_ms,
-                               horizon_s=cfg.horizon_s, k_bps=cfg.k_bps)
+    # The recording is parsed once and used for both the direction rows and the
+    # toxicity events: a second parse of the JSONL is the dominant cost of a
+    # symbol.
+    bdf, tdf = F.load_recording(cfg.root, cfg.venue, symbol)
+    direction = F.build_dataset(bdf, tdf, symbol, grid_ms=cfg.grid_ms,
+                                 horizon_s=cfg.horizon_s, k_bps=cfg.k_bps)
     if not direction.empty and "session" not in direction.columns:
         direction = attach_session(direction, symbol)
-    bdf, tdf = F.load_recording(cfg.root, cfg.venue, symbol)
     events, meta = TOX.build_events(bdf, tdf, symbol, cfg.horizons, cfg.k_bps or None)
     if not events.empty:
         events = attach_session(events, symbol)
