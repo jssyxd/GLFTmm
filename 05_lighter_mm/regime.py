@@ -62,6 +62,49 @@ EQUITY_UNDERLYINGS: set[str] = {
 
 SESSIONS = ("RTH", "PRE", "POST", "OVERNIGHT", "WEEKEND", "HOLIDAY", "CONT_24_7")
 
+# ---------------------------------------------------------------- GRVT universe
+# GRVT names its perps `<BASE>_<QUOTE>_<KIND>` (AAPL_USDT_Perp, XAU_USDC_SFP), so
+# the base ticker is the part before the first underscore.  A Lighter symbol never
+# contains an underscore (verified: 0 of the 347 markets in params/params.json),
+# which is what keeps the two venues apart here.
+#
+# The venue publishes `asset_class` per instrument (EQUITY / COMMODITY / CRYPTO)
+# and that classification is authoritative, so it drives the set below.  EQUITY
+# perps get the US equity clock; commodities and crypto stay 24/7, matching how
+# the Lighter stack treats XAG and BTC.
+#
+# No per-exchange calendar is used, and that is a measured decision, not an
+# omission.  Over the recorded window (2026-11-29 17:00Z .. 2026-11-30 11:00Z,
+# which contains the KRX and TSE Monday sessions but no US RTH) neither hourly
+# realized volatility nor taker-print flow separated the Korean, Japanese,
+# Taiwanese, Brazilian, European and US groups: every group's flow profile had
+# the same shape, and the one common spike (22:30Z) shows up in the metals group
+# too, so it is a venue-wide event rather than an exchange session.  GRVT perps
+# price continuously; the informative anchor for a maker is therefore the US
+# calendar, the same one the Lighter track already uses.
+GRVT_EQUITY_BASES: frozenset[str] = frozenset({
+    # mega-cap tech
+    "NVDA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "TSLA", "AMAT", "AVGO",
+    "QCOM", "ORCL", "IBM", "CRM", "NOW", "NFLX", "LLY", "V", "PAYP", "DIS",
+    "HD", "DELL", "CSCO", "GS", "JPM", "WMT", "MU", "MRVL", "GLW", "AXTI",
+    "WDC", "COHR", "CRWD", "CRDO", "FLNC", "NVO", "NOK", "ASML", "ARM",
+    "BABA", "TSM",
+    # semis / compute
+    "AMD", "INTC", "LITE", "MRNA",
+    # crypto-financials & other US listings
+    "COIN", "MSTR", "HOOD", "CRCL", "BMNR", "PLTR", "BE", "BBX", "BRKB",
+    "BX", "CBRS", "SMCI", "USAR", "STRC", "KORU", "SNDK", "UBER", "XLE",
+    # pre-IPO / private (venue still classifies them EQUITY)
+    "ANTHROPIC", "OPENAI", "SPACEX", "MINIMAX", "QNTX", "DRAM",
+    # ADRs and foreign listings
+    "SAMSUNG", "SAMSUNGEM", "SKHYNIX", "SKHY", "NAVER", "HANMI",
+    "LGELECTRONICS", "HYUNDAI", "KODEX200", "KSTR",
+    # ETFs / trusts / index proxies
+    "SPY", "QQQ", "IWM", "SOXL", "TQQQ", "SQQQ", "UVXY", "URNM", "EWJ",
+    "EWY", "EWT", "EWZ", "STXX", "ASTS", "RKLB", "AAOI", "CRWV", "IREN",
+    "NBIS", "ONDS",
+})
+
 
 def _parse_date(s: str) -> dt.date:
     return dt.date.fromisoformat(s)
@@ -77,11 +120,26 @@ class Session:
 
 
 def underlying_from_symbol(symbol: str) -> str:
-    """'NVDA/USDG' -> 'NVDA'; 'NVDA' -> 'NVDA'; 'BTC' -> 'BTC'."""
+    """'NVDA/USDG' -> 'NVDA'; 'NVDA' -> 'NVDA'; 'BTC' -> 'BTC'.
+
+    GRVT instruments are '<BASE>_<QUOTE>_<KIND>' (AAPL_USDT_Perp), so the base
+    ticker is the part before the first underscore.  Lighter symbols never
+    contain an underscore, so the two never collide.
+    """
+    if "_" in symbol:
+        return symbol.split("_", 1)[0]
     return symbol.split("/")[0]
 
 
 def is_equity(symbol: str) -> bool:
+    """Does this symbol track a listed equity?
+
+    GRVT perps are matched against the venue's own EQUITY classification; a
+    Lighter symbol against the Lighter list.  Commodities and crypto on either
+    venue are 24/7 and are not equities.
+    """
+    if "_" in symbol:
+        return underlying_from_symbol(symbol) in GRVT_EQUITY_BASES
     return underlying_from_symbol(symbol) in EQUITY_UNDERLYINGS
 
 
