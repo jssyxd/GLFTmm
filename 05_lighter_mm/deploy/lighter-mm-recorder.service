@@ -1,0 +1,19 @@
+[Unit]
+Description=Lighter MM recorder (feeds the warm-up buffers of the live cycle)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/lighter-mm
+Environment=REC_MIN=720
+ExecStart=/bin/bash 05_lighter_mm/live_record.sh
+Restart=always
+RestartSec=30
+# the recorder only reads the public WS feed, but it holds merged books in memory
+MemoryMax=350M
+StandardOutput=append:/opt/lighter-mm/data/live/recorder_service.log
+StandardError=append:/opt/lighter-mm/data/live/recorder_service.log
+
+[Install]
+WantedBy=multi-user.target
