@@ -211,7 +211,7 @@ systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-
 
 ---
 
-## 4. 运行期必须成立的 11 条不变量
+## 4. 运行期必须成立的 13 条不变量
 
 1. **启动先清场**：`run_mm` 在 `run()` 里先对每个 market `cancel_all`。
    否则上一次进程的挂单会累积（实测 4 笔堆积，导致重复成交风险）。
@@ -236,6 +236,27 @@ systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-
     命令行只传进 `SymbolState` 的话这个参数是死的，实际每张报价按 `params.json` 的 12 美元发，
     保证金门槛也跟着按 12 算（实测 `$12` 而非 `$10.5`，门槛 $7.20 vs 可用 $6.67 → 全部跳过）。
     现在 `--max-order-usd` 默认 0（= 用 `params.json`），给了就覆盖 `p.max_order_usd`。
+12. **账户档位（latency profile）必须与账户实际档位一致**：`--profile` 决定定价内核用的
+    撤单延迟（`params.LATENCY_MS_BY_PROFILE`）。默认按场所取 standard 档；
+    账户买了 Premium 就必须显式传 `--profile rh-premium`，否则报价是按一个账户并不具备的
+    延迟定价的（撤单延迟进价差公式，`params.exposure_s`）。
+    未知档位名直接报错退出，不会静默回退到 standard。
+13. **成交记录必须来自交易所**：`--fills-from-venue` 打开后，`telemetry/fills/*.jsonl` 记的是
+    交易所自己的订单成交（`accountInactiveOrders`，含 `price`/`filled_base_amount`/`timestamp`），
+    而不是 2 秒轮询的净仓位变化。后者**看不见同一窗口内开仓又平仓的往返**：
+    实测漏检 20%（INTC 58%、QQQ 88%），即每笔成交经济性都算不准。
+    该模式需要 `--live` 与 `--fill-log`，并会自行开启 `--auth-poll`（订单历史要签名 token）。
+
+### 4.1 `--profile` 与 `--fills-from-venue` 的用法
+
+```bash
+# Premium 账户：撤单延迟 0 ms，定价内核随之变宽
+python 05_lighter_mm/run_mm.py --venue rh --symbols NVDA --live \
+    --profile rh-premium --fills-from-venue --fill-log data/telemetry/fills ...
+
+# 筛选也要用同一档，否则筛出来的 hurdle 与实盘报价不一致
+python 05_lighter_mm/screen.py --venues rh --profile rh-premium
+```
 
 ---
 

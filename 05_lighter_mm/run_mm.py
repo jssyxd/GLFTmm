@@ -40,6 +40,7 @@ from collections import Counter, deque
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import features as F  # noqa: E402
+import fill_collector as FC  # noqa: E402
 import gbdt  # noqa: E402
 import params as P  # noqa: E402
 import regime as R  # noqa: E402
@@ -807,15 +808,34 @@ def main() -> int:
     ap.add_argument("--tox-log", default="", help="dir for per-print gate decisions (jsonl)")
     ap.add_argument("--order-log", default="", help="dir for order events (jsonl)")
     ap.add_argument("--fill-log", default="", help="dir for inferred fills (position deltas, jsonl)")
+    ap.add_argument("--fills-from-venue", action="store_true",
+                    help="record fills from the venue's own order history instead of "
+                         "inferring them from position deltas.  The position-delta "
+                         "method loses every round trip that opens and closes inside "
+                         "one poll window (measured: 20% of all fills, 58% on INTC)")
     ap.add_argument("--tox-debug", type=int, default=0,
                     help="dump the first N gate evaluations (features + p) to data/run")
     ap.add_argument("--no-tox", action="store_true", help="disable the toxicity gate (and its imports)")
     ap.add_argument("--tox-gate-ms", type=int, default=1500,
                     help="block quoting this long after a toxic print (0 = gate off)")
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--profile", default="",
+                    help="force the account's latency profile "
+                         "(rh-standard / rh-premium / mainnet-standard); "
+                         "default = per-venue standard tier")
     a = ap.parse_args()
     global LATENCY_MS
+    try:
+        P.set_profile_override(a.profile or None)
+    except ValueError as e:
+        ap.error(str(e))
     LATENCY_MS = P.LATENCY_MS_BY_PROFILE[P.profile_of(a.venue)]["cancel"]
+    if a.profile:
+        log.warning("latency profile forced to %s (insert %d ms, cancel %d ms) — "
+                    "this must match the account's actual tier, or the quotes are "
+                    "priced against a latency the venue does not have",
+                    a.profile, P.LATENCY_MS_BY_PROFILE[a.profile]["insert"],
+                    P.LATENCY_MS_BY_PROFILE[a.profile]["cancel"])
 
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
@@ -880,6 +900,21 @@ def main() -> int:
 
     auth_holder = {"token": None, "minted": 0.0}
 
+    # The venue fill source needs a signed auth token, which the account poll
+    # only mints when --auth-poll is on.  Asking for the venue's fill records
+    # implies it.
+    collector = None
+    if a.fills_from_venue:
+        if not a.live:
+            log.error("--fills-from-venue needs --live (it reads the account's orders)")
+            return 2
+        if not a.fill_log:
+            log.error("--fills-from-venue needs --fill-log")
+            return 2
+        a.auth_poll = True
+        collector = FC.FillCollector(a.venue, a.fill_log, Rest(a.venue), account_index)
+        log.info("fill source: venue order history (position-delta inference disabled)")
+
     def _mint_auth() -> None:
         if not (a.live and a.auth_poll and signer is not None):
             return
@@ -918,19 +953,34 @@ def main() -> int:
                     delta = new_inv - st.inv
                     st.stats["vol_base"] += abs(delta)
                     st.stats["fill_events"] += 1
-                    if a.fill_log:
+                    if a.fill_log and not a.fills_from_venue:
                         try:
                             os.makedirs(a.fill_log, exist_ok=True)
                             rec = {"ts": int(time.time() * 1000),
                                    "venue": str(st.p.venue), "symbol": str(st.p.symbol),
                                    "delta": float(delta), "inv_after": float(new_inv),
-                                   "mid": float(st.last_mid or 0.0)}
+                                   "mid": float(st.last_mid or 0.0),
+                                   "source": "position_delta"}
                             with open(os.path.join(a.fill_log, f"{st.p.venue}.jsonl"), "a") as fh:
                                 fh.write(json.dumps(rec) + "\n")
                         except Exception:
                             log.exception("fill log write failed")
                 st.inv = new_inv
                 st.equity = snap["equity"]
+
+            # The venue's own order history is the authoritative fill record; the
+            # position-delta method above cannot see a round trip that opened and
+            # closed inside this poll window.
+            if collector is not None and auth_holder["token"]:
+                try:
+                    mids = {s: st.last_mid or 0.0 for s, st in states.items()}
+                    new_fills = await asyncio.to_thread(collector.poll,
+                                                        auth_holder["token"], mids)
+                    if new_fills:
+                        log.info("venue fills: %d new (%d total)",
+                                 len(new_fills), collector.n_fills)
+                except Exception as e:
+                    log.warning("fill collector failed: %s", e)
 
             mm.live_equity = snap["equity"]
             mm.live_available = snap["available"]

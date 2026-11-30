@@ -245,7 +245,15 @@ def main() -> int:
                     help="root of books-*.jsonl recordings; graded markets skip the REST snapshot")
     ap.add_argument("--no-recordings", action="store_true",
                     help="ignore recordings and grade every market from one snapshot")
+    ap.add_argument("--profile", default="",
+                    help="force the account's latency profile "
+                         "(rh-standard / rh-premium / mainnet-standard); "
+                         "default = per-venue standard tier")
     a = ap.parse_args()
+    try:
+        P.set_profile_override(a.profile or None)
+    except ValueError as e:
+        ap.error(str(e))
     rec_root = None if a.no_recordings else a.recordings
 
     os.makedirs(a.out, exist_ok=True)

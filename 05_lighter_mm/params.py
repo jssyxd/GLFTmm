@@ -41,8 +41,27 @@ LATENCY_MS_BY_PROFILE: dict[str, dict[str, int]] = {
 }
 DEFAULT_PROFILE = {"rh": "rh-standard", "mainnet": "mainnet-standard"}
 
+# Set by the CLI (--profile).  The account tier is a property of the ACCOUNT, not
+# of the venue: an account on the RH chain that has bought the Premium tier gets
+# 0 ms maker/cancel on that chain, while a mainnet Standard account keeps the
+# 300 ms cancel delay.  Selecting the profile must therefore be possible per
+# run, and it must reach every consumer of the latency table (the pricing
+# kernel, the cancel-delay timer in run_mm, the screener's hurdle).
+_PROFILE_OVERRIDE: str | None = None
+
+
+def set_profile_override(profile: str | None) -> None:
+    """Force the latency profile for this run (None = per-venue default)."""
+    global _PROFILE_OVERRIDE
+    if profile is not None and profile not in LATENCY_MS_BY_PROFILE:
+        raise ValueError(f"unknown latency profile {profile!r}; "
+                         f"known: {sorted(LATENCY_MS_BY_PROFILE)}")
+    _PROFILE_OVERRIDE = profile
+
 
 def profile_of(venue: str) -> str:
+    if _PROFILE_OVERRIDE is not None:
+        return _PROFILE_OVERRIDE
     return DEFAULT_PROFILE.get(venue, "rh-standard")
 
 
