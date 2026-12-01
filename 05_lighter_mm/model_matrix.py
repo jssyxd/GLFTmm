@@ -224,6 +224,9 @@ def purge_cross_window(ts: np.ndarray, boundaries: np.ndarray, horizon_ms: int,
 
     Both are rows whose label is not the state's own: the first is decided by
     the next state's prints, the second by a truncated window.
+
+    A row after the last edge has no boundary to cross, so it is kept: only the
+    end of the tape can disqualify it.
     """
     if ts.size == 0:
         return np.ones(0, dtype=bool)
@@ -231,8 +234,9 @@ def purge_cross_window(ts: np.ndarray, boundaries: np.ndarray, horizon_ms: int,
     if boundaries.size:
         # a boundary in (ts, ts + horizon] contaminates the label
         idx = np.searchsorted(boundaries, ts, side="right")
+        has_next = idx < boundaries.size
         nxt = boundaries[np.clip(idx, 0, boundaries.size - 1)]
-        keep &= ~(nxt <= ts + horizon_ms)
+        keep &= ~(has_next & (nxt <= ts + horizon_ms))
     if ts_max is not None:
         keep &= (ts + horizon_ms) <= ts_max
     return keep

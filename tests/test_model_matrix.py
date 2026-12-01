@@ -250,6 +250,22 @@ def test_a_row_whose_label_window_crosses_a_boundary_is_dropped():
     assert not M.purge_cross_window(np.array([t1]), bounds, 5000, t1)[0]
 
 
+def test_a_row_after_the_last_boundary_is_kept():
+    """A row with no boundary after it cannot cross one, so only the end of the
+    tape may disqualify it.  Dropping these would silently throw away the tail
+    of every recording."""
+    t0 = int(dt.datetime(2026, 11, 24, 0, 0, tzinfo=ET).timestamp() * 1000)
+    t1 = int(dt.datetime(2026, 11, 26, 12, 0, tzinfo=ET).timestamp() * 1000)
+    bounds = M.state_boundaries(SYMBOL, t0, t1)
+    # a row after the last edge but still on the tape: it cannot cross a
+    # boundary, so it is kept
+    after_last = int(bounds[-1]) + 1000
+    assert after_last + 5000 <= t1
+    assert M.purge_cross_window(np.array([after_last]), bounds, 5000, t1)[0]
+    # but a row whose label window runs past the tape is still dropped
+    assert not M.purge_cross_window(np.array([t1 - 1000]), bounds, 5000, t1)[0]
+
+
 def test_every_cell_states_whether_it_is_usable(tmp_path_factory):
     """The index must never leave `usable` to a default: a loader that reads a
     missing key as usable turns an empty cell into an ungated maker."""
