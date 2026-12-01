@@ -229,6 +229,10 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
 
     metrics: list[dict] = []
     thresholds: list[float] = []
+    # decisions pooled over every fold at that fold's own threshold: the median of
+    # per-fold precision is 0 whenever most folds never fire, which says nothing
+    # about the gate's precision when it does fire
+    pooled = dict(fired=0, tp=0, pos=0, rows=0)
     for k, fd in enumerate(folds, 1):
         tr = df[(df["ts"] >= fd["train_start"]) & (df["ts"] <= fd["train_end"])]
         te = df[(df["ts"] >= fd["test_start"]) & (df["ts"] <= fd["test_end"])]
@@ -267,6 +271,12 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
         target_precision = max(args.target_precision, 3.0 * base)
         thr, val_stats = T.pick_threshold(yval, p_val, target_precision, args.min_recall)
         m = _eval(yte, p_te, thr)
+        if np.isnan(m["auc"]):
+            # a test window with one class carries no ranking information; folding
+            # its NaN into the median would erase every other fold's score
+            rec["skipped"] = "test window has one class"
+            cell.folds.append(rec)
+            continue
         m["threshold"] = round(float(thr), 6)
         m["target_precision"] = round(float(target_precision), 4)
         m["val_precision"] = val_stats.get("precision")
@@ -280,6 +290,11 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
                 m["per_session"][name] = _eval(yte[idx], p_te[idx], thr)
         m["clears_bar"] = bool(_fold_clears(m, target_precision, args.max_cut,
                                            args.min_auc))
+        fired = p_te >= thr
+        pooled["fired"] += int(fired.sum())
+        pooled["tp"] += int((fired & (yte == 1)).sum())
+        pooled["pos"] += int(yte.sum())
+        pooled["rows"] += int(len(yte))
         rec.update(m)
         cell.folds.append(rec)
         if m.get("rows"):
@@ -297,11 +312,16 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
     med_auc = float(np.median([m["auc"] for m in metrics]))
     med_prec = float(np.median([m["precision"] for m in metrics]))
     med_cut = float(np.median([m["cut_rate"] for m in metrics]))
+    pooled_prec = pooled["tp"] / max(1, pooled["fired"])
+    pooled_recall = pooled["tp"] / max(1, pooled["pos"])
+    pooled_cut = pooled["fired"] / max(1, pooled["rows"])
     med_lift = float(np.median([m["precision"] / max(m["base_rate"], 1e-9) for m in metrics]))
     cell.threshold = thr
+    # the bar is read off the pooled out-of-sample decisions, not off per-fold
+    # medians: a fold that never fires has no precision to contribute
     cell.usable = bool(pass_rate >= 0.75 and med_auc >= args.min_auc
-                       and med_prec >= args.target_precision
-                       and med_cut <= args.max_cut)
+                       and pooled_prec >= args.target_precision
+                       and pooled_cut <= args.max_cut)
 
     # the artifact: refit on the cell's rows with the OOS threshold
     Xall = df[feats].to_numpy(float)
@@ -338,6 +358,10 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
         "auc": round(med_auc, 4),
         "precision": round(med_prec, 4),
         "cut_rate": round(med_cut, 4),
+        "pooled_precision": round(pooled_prec, 4),
+        "pooled_recall": round(pooled_recall, 4),
+        "pooled_cut_rate": round(pooled_cut, 4),
+        "pooled_rows": int(pooled["rows"]),
         "lift": round(med_lift, 3),
         "pass_rate": round(pass_rate, 4),
         "folds_passed": n_pass,
@@ -497,8 +521,8 @@ def main() -> int:
                 print(f"[wf-tox] {args.venue}:{sym:10s} {state:10s} H={h:2d}s "
                       f"rows={m.get('rows', 0):6d} "
                       f"folds={m.get('folds_passed', 0)}/{m.get('folds_total', 0)} "
-                      f"auc={m.get('auc')} prec={m.get('precision')} "
-                      f"cut={m.get('cut_rate')} -> {verdict}", flush=True)
+                      f"auc={m.get('auc')} prec={m.get('pooled_precision')} "
+                      f"cut={m.get('pooled_cut_rate')} -> {verdict}", flush=True)
 
     # index
     by_symbol: dict[str, list[Cell]] = {}
@@ -523,7 +547,7 @@ def main() -> int:
         lines.append(
             f"| {cell.venue}:{cell.symbol} | {cell.state} | {cell.horizon_s}s | "
             f"{m.get('rows', 0)} | {m.get('folds_passed', 0)}/{m.get('folds_total', 0)} | "
-            f"{m.get('auc')} | {m.get('precision')} | {m.get('cut_rate')} | "
+            f"{m.get('auc')} | {m.get('pooled_precision')} | {m.get('pooled_cut_rate')} | "
             f"{m.get('lift')} | {'yes' if cell.usable else (cell.skipped or 'no')} |")
     summary = "\n".join(lines) + "\n"
     os.makedirs(args.out, exist_ok=True)
