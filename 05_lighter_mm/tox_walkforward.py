@@ -59,6 +59,7 @@ import toxicity as TOX        # noqa: E402
 import trainer as T           # noqa: E402
 import walkforward as WF      # noqa: E402
 
+MIN_TEST_POS = int(getattr(WF, "MIN_TEST_POS", 3))  # positives a fold needs to be scored
 MIN_FOLD_ROWS = 30      # rows a test window needs
 MIN_FOLD_POS = 3        # positives a test window needs
 MIN_TRAIN_ROWS = 100    # rows a train window needs
@@ -307,8 +308,12 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
         return {"skipped": cell.skipped, "rows": int(len(df)), "folds": cell.folds}
 
     thr = float(np.median(thresholds))
-    n_pass = sum(1 for m in metrics if m.get("clears_bar"))
-    pass_rate = n_pass / len(metrics)
+    # a fold with a couple of positives cannot reach any precision target, so it is
+    # scored but not counted: the pass rate is over judged folds, the convention
+    # walkforward.py already uses for the direction model
+    eligible = [m for m in metrics if m.get("positives", 0) >= MIN_TEST_POS]
+    n_pass = sum(1 for m in eligible if m.get("clears_bar"))
+    pass_rate = n_pass / len(eligible) if eligible else 0.0
     med_auc = float(np.median([m["auc"] for m in metrics]))
     med_prec = float(np.median([m["precision"] for m in metrics]))
     med_cut = float(np.median([m["cut_rate"] for m in metrics]))
@@ -319,7 +324,8 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
     cell.threshold = thr
     # the bar is read off the pooled out-of-sample decisions, not off per-fold
     # medians: a fold that never fires has no precision to contribute
-    cell.usable = bool(pass_rate >= 0.75 and med_auc >= args.min_auc
+    cell.usable = bool(len(eligible) >= args.min_folds and pass_rate >= 0.75
+                       and med_auc >= args.min_auc
                        and pooled_prec >= args.target_precision
                        and pooled_cut <= args.max_cut)
 
@@ -345,6 +351,7 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
         "pass_rate": round(pass_rate, 4),
         "usable": cell.usable,
         "walk_forward_folds": len(metrics),
+        "walk_forward_folds_judged": len(eligible),
         "walk_forward_pass_rate": round(pass_rate, 4),
         "walk_forward_train": "rolling, threshold picked on the train tail only",
         "trained_at_ms": int(time.time() * 1000),
@@ -366,6 +373,7 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
         "pass_rate": round(pass_rate, 4),
         "folds_passed": n_pass,
         "folds_total": len(metrics),
+        "folds_judged": len(eligible),
         "usable": cell.usable,
         "k_bps": cell.k_bps,
         "path": path,
@@ -520,7 +528,7 @@ def main() -> int:
                            (cell.skipped or "not usable"))
                 print(f"[wf-tox] {args.venue}:{sym:10s} {state:10s} H={h:2d}s "
                       f"rows={m.get('rows', 0):6d} "
-                      f"folds={m.get('folds_passed', 0)}/{m.get('folds_total', 0)} "
+                      f"folds={m.get('folds_passed', 0)}/{m.get('folds_judged', 0)} "
                       f"auc={m.get('auc')} prec={m.get('pooled_precision')} "
                       f"cut={m.get('pooled_cut_rate')} -> {verdict}", flush=True)
 
@@ -546,7 +554,7 @@ def main() -> int:
             m = json.load(fh)
         lines.append(
             f"| {cell.venue}:{cell.symbol} | {cell.state} | {cell.horizon_s}s | "
-            f"{m.get('rows', 0)} | {m.get('folds_passed', 0)}/{m.get('folds_total', 0)} | "
+            f"{m.get('rows', 0)} | {m.get('folds_passed', 0)}/{m.get('folds_judged', 0)} | "
             f"{m.get('auc')} | {m.get('pooled_precision')} | {m.get('pooled_cut_rate')} | "
             f"{m.get('lift')} | {'yes' if cell.usable else (cell.skipped or 'no')} |")
     summary = "\n".join(lines) + "\n"
