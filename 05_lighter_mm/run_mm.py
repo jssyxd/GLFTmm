@@ -131,12 +131,60 @@ class SymbolState:
         # toxicity gate (H=1 s markout model; cuts quoting for a few hundred ms)
         self.tox_model = None
         self.tox_thr = None
+        self.tox_feats: list[str] = []
+        # market state -> (model, threshold, feature list, horizon), from a
+        # walk-forward artifact tree; empty on the flat <venue>_<sym>_<h>s.json layout
+        self.tox_by_state: dict[str, tuple] = {}
         self.tox_until_ms = 0
         self.tox_blocked_ms = 0
         self.created_ms = int(time.time() * 1000)
         self.tox_events = []
         self.equity = None
         self.spread_hist: deque = deque(maxlen=4000)   # (ts, spread_bps), sampled 1/s
+
+    def _load_state_models(self) -> None:
+        """Per-market-state toxicity cells, if the artifact tree carries them.
+
+        tox_walkforward.py writes <tox_dir>/<venue>/<SYMBOL>/<STATE>/<h>s.json with
+        the market state as the CELL KEY (the same shape upstream's model_matrix
+        uses for the direction model): the state is not a feature, so the flat
+        model's feature vector stays valid and selecting a cell is one lookup.
+        """
+        sym_dir = os.path.join(self.tox_dir, self.p.venue,
+                               self.p.symbol.replace("/", "_"))
+        if not os.path.isdir(sym_dir):
+            return
+        for state in sorted(os.listdir(sym_dir)):
+            best = None
+            for h in (1, 5, 15, 30):
+                cpath = os.path.join(sym_dir, state, f"{h}s.json")
+                if not os.path.exists(cpath):
+                    continue
+                try:
+                    meta = json.load(open(cpath, encoding="utf-8")).get("meta", {})
+                except Exception:
+                    continue
+                if not meta.get("usable"):
+                    continue
+                if not ((meta.get("lift") or 0) >= 3
+                        and (meta.get("auc_ws") or 0) >= 0.65
+                        and (meta.get("positives") or 0) >= 20):
+                    continue
+                if best is None or (meta.get("auc_ws") or 0) > best[0]["auc_ws"]:
+                    best = (meta, cpath)
+            if not best:
+                continue
+            try:
+                model = gbdt.StumpBooster.load(best[1])
+            except Exception:
+                log.exception("%s: state model %s failed to load", self.p.symbol, state)
+                continue
+            self.tox_by_state[state] = (
+                model, float(best[0].get("threshold", 0.5)),
+                list(getattr(model, "features", []) or self.tox_feats), best[0].get("h"))
+            log.info("%s: toxicity gate cell %s H=%ds thr=%.3f auc_ws=%.3f lift=%.2f",
+                     self.p.symbol, state, best[0]["h"],
+                     self.tox_by_state[state][1], best[0]["auc_ws"], best[0]["lift"])
 
     # ---- model ---------------------------------------------------------
     def load_models(self, artifacts: str) -> None:
@@ -166,6 +214,9 @@ class SymbolState:
             try:
                 self.tox_model = gbdt.StumpBooster.load(best[1])
                 self.tox_thr = float(best[0].get("threshold", 0.5))
+                # the model's own feature list: a model trained with extra columns
+                # (regime one-hots) would otherwise be fed the module constant
+                self.tox_feats = list(getattr(self.tox_model, "features", []) or [])
                 log.info("%s: toxicity gate H=%ds thr=%.3f auc_ws=%.3f lift=%.2f n=%d",
                          self.p.symbol, best[0]["h"], self.tox_thr, best[0]["auc_ws"],
                          best[0]["lift"], best[0]["positives"])
@@ -175,6 +226,7 @@ class SymbolState:
         else:
             log.warning("%s: no toxicity model passing the gate under %s -> gate off",
                         self.p.symbol, self.tox_dir)
+        self._load_state_models()
         d = os.path.join(artifacts, self.p.venue, self.p.symbol.replace("/", "_"))
         mpath = os.path.join(d, "metrics.json")
         if not os.path.exists(mpath):
@@ -359,14 +411,14 @@ class MarketMaker:
         self.tox_check(st, tr)
 
     def tox_check(self, st: SymbolState, tr: dict) -> None:
-        from toxicity import FEATURES as TOX_FEATURES, live_row
+        from toxicity import FEATURES as TOX_FEATURES, live_row, select_gate
         """H=1 s adverse-markout gate: a toxic print blocks quoting for --tox-gate-ms.
 
         The model was trained on trade events (features as of the print), so it is
         evaluated on prints, not on every book tick.  Cost per print is one small
         DataFrame build; at <= a few prints/s that is negligible.
         """
-        if st.tox_model is None or not self.args.tox_gate_ms:
+        if (st.tox_model is None and not st.tox_by_state) or not self.args.tox_gate_ms:
             return
         now_ms = int(tr.get("ts_ms") or time.time() * 1000)
         # warm-up guard: the 30/60 s windows need >=60 s of merged books.  On a short or
@@ -378,8 +430,14 @@ class MarketMaker:
         row = live_row(list(st.books), list(st.trades), st.p.symbol, now_ms)
         if row is None:
             return
+        # pick the cell for the market state we are in; the flat model is the
+        # fallback, so a tree without cells behaves exactly as before
+        state = R.session_of(now_ms, st.p.symbol).name
+        model, thr, feats, is_cell = select_gate(
+            st.tox_by_state, state, st.tox_model, st.tox_thr,
+            st.tox_feats or list(TOX_FEATURES))
         try:
-            p = float(st.tox_model.predict_proba([[row.get(k, 0.0) for k in TOX_FEATURES]])[0])
+            p = float(model.predict_proba([[row.get(k, 0.0) for k in feats]])[0])
         except Exception:
             st.stats["tox_errors"] += 1
             return
@@ -388,8 +446,9 @@ class MarketMaker:
             try:
                 os.makedirs(self.args.tox_log, exist_ok=True)
                 rec = {"ts": now_ms, "venue": st.p.venue, "symbol": st.p.symbol,
-                       "p": round(p, 6), "thr": round(st.tox_thr, 6),
-                       "decision": "block" if p >= st.tox_thr else "allow"}
+                       "p": round(p, 6), "thr": round(thr, 6), "state": state,
+                       "cell": is_cell,
+                       "decision": "block" if p >= thr else "allow"}
                 rec.update({k: (round(v, 6) if isinstance(v, float) else v) for k, v in row.items()})
                 with open(os.path.join(self.args.tox_log, f"{st.p.venue}.jsonl"), "a") as fh:
                     fh.write(json.dumps(rec) + "\n")
@@ -399,7 +458,7 @@ class MarketMaker:
             try:
                 with open(os.path.join("data", "run", f"tox_debug_{st.p.venue}.jsonl"), "a") as fh:
                     fh.write(json.dumps({"ts": now_ms, "symbol": st.p.symbol, "p": p,
-                                         "thr": st.tox_thr, "row": row,
+                                         "thr": thr, "state": state, "row": row,
                                          "n_books": len(st.books), "n_trades": len(st.trades),
                                          "last_book_ts": st.books[-1]["ts"] if st.books else 0,
                                          "first_book_ts": st.books[0]["ts"] if st.books else 0,
@@ -407,16 +466,16 @@ class MarketMaker:
                                          "books_in_30s": sum(1 for b in st.books if b["ts"] > now_ms - 30000)}) + "\n")
             except Exception:
                 pass
-        if p >= st.tox_thr:
+        if p >= thr:
             wall = int(time.time() * 1000)
             prev = st.tox_until_ms
             st.tox_until_ms = max(prev, wall + self.args.tox_gate_ms)
             st.tox_blocked_ms += max(0, st.tox_until_ms - max(prev, wall))
             st.stats["tox_triggers"] += 1
             if self.args.verbose:
-                log.debug("%s tox trigger p=%.3f thr=%.3f", st.p.symbol, p, st.tox_thr)
+                log.debug("%s tox trigger p=%.3f thr=%.3f state=%s", st.p.symbol, p, thr, state)
             st.tox_events.append({"ts": now_ms, "symbol": st.p.symbol, "p": round(p, 4),
-                                  "thr": round(st.tox_thr, 4), "usd": tr.get("usd"),
+                                  "thr": round(thr, 4), "state": state, "usd": tr.get("usd"),
                                   "side": tr.get("taker_side")})
 
     async def step(self, st: SymbolState, snap, now_ms: int) -> None:

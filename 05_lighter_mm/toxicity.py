@@ -322,6 +322,19 @@ def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: boo
     return out
 
 
+def select_gate(by_state, state: str, model, thr, feats):
+    """The gate cell for `state`, falling back to the flat model.
+
+    Walk-forward artifacts are keyed by market state (regime.SESSIONS names), so
+    the live loop looks the current state up and uses the flat model when the
+    tree has no cell for it.  Returns (model, threshold, feature list, is_cell).
+    """
+    cell = by_state.get(state) if by_state else None
+    if cell:
+        return cell[0], cell[1], cell[2], True
+    return model, thr, feats, False
+
+
 def live_row(books, trades, symbol: str, now_ms: int) -> dict | None:
     """Feature row at the most recent trade, from the live buffers of run_mm.
 
