@@ -302,8 +302,22 @@ async def run(args: argparse.Namespace) -> int:
     else:
         wanted = [s.strip() for s in args.symbols.split(",") if s.strip()]
 
-    selected = {s: params[s] for s in wanted if s in params}
-    missing = [s for s in wanted if s not in params]
+    # The registry keys its markets by "<venue>:<symbol>", so a symbol may be
+    # under either key.
+    def _lookup(symbol: str):
+        for key in (symbol, f"{args.venue}:{symbol}"):
+            if key in params:
+                return params[key]
+        return None
+
+    selected = {}
+    missing = []
+    for symbol in wanted:
+        found = _lookup(symbol)
+        if found is None:
+            missing.append(symbol)
+        else:
+            selected[symbol] = found
     if missing:
         LOG.warning("no parameters for: %s", ", ".join(missing))
     if not selected:

@@ -9,6 +9,36 @@ The evidence is in
 `/opt/grvt-mm` on `vps-grvt` against this repository, 2026-12-01) and in
 `docs/grvt-live-calibration.md` (the venue's measured behaviour).
 
+## The VPS cannot trade on GRVT
+
+The maker cannot run on the VPS. GRVT geo-blocks that box's IP.
+
+Measured on 2026-12-01 from `vps-grvt` (45.124.64.89):
+
+```
+POST https://edge.grvt.io/auth/api_key/login  ->  403
+{"status":"failure","error":"Access from this location is not allowed."}
+```
+
+The public market-data gateway answers from the same box, which is why the
+recorder works there, and the trading gateway answers too. It is the login
+that is refused, and the login is what every authenticated call needs.
+
+This machine's IP, 155.254.60.38, is allowed, which is why the calibration
+and the whole live round trip ran from here.
+
+So the deployment has to happen somewhere GRVT accepts:
+
+1. **run the maker on this machine**, whose IP is allowed. The code is here
+   and the matrix is here, so this is the shortest path; or
+2. **put the maker on a host GRVT accepts**, which means a different VPS, not
+   this one; or
+3. **ask GRVT to unblock 45.124.64.89**, which is a support request, not
+   something the code can arrange.
+
+The recorder stays on the VPS either way: the public market-data gateway
+answers from it, and that is all the recorder needs.
+
 ## The state of the account
 
 The operator moved the funds from the funding account to the trading sub
@@ -69,8 +99,28 @@ writing the strategy in Rust.
 | 4 | The matrix trained over the 109 recorded symbols, with the cells' `usable` flags | running |
 | 5 | A unit plus a watchdog that cancels resting orders and flattens on exit | not started |
 | 6 | The credentials installed on the VPS as a mode-600 file, never on a command line | operator action |
-| 7 | A dry run against the live venue for one full session, no orders | not started |
+| 7 | A dry run against the live venue for one full session, no orders | runs: see below |
 | 8 | Live, one symbol, one order, post-only, with a human watching | not started |
+
+### The dry run, measured
+
+The maker runs against the live venue on this machine and places nothing. It
+reads the matrix, streams the book, and asks the gate:
+
+```
+the matrix holds 30 symbols: {'RTH': {...'usable': 0}, 'PRE': {...'usable': 1},
+                             'OVERNIGHT': {...'usable': 1}, 'WEEKEND': {...'usable': 1},
+                             'CONT_24_7': {...'usable': 0}}
+INTC_USDT_Perp: not quoting (INTC_USDT_Perp PRE direction was trained but does
+                             not clear its own gate, so it may not be quoted)
+```
+
+That is the whole point of the gate. The model exists, it was trained, and it
+still may not be quoted, because it does not clear its own bar. A loop built
+the other way would have quoted it.
+
+The same run on the VPS fails at the login, with
+`Access from this location is not allowed`. See the section above.
 
 The two venue traps that the Rust adapter found, and that the Python path must
 not repeat, are in `docs/grvt-live-calibration.md`: the create-order answer
