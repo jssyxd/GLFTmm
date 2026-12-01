@@ -12,8 +12,10 @@ import urllib.request
 import urllib.error
 from typing import Dict, Any, Optional
 
-DEFAULT_KAGGLE_USERNAME = "jssyxd"
-DEFAULT_KAGGLE_KEY = "***REMOVED_KAGGLE_KEY***" # extracted from KGAT token
+DEFAULT_KAGGLE_USERNAME = os.environ.get("KAGGLE_USERNAME", "jssyxd")
+# The key was committed to the repository, so it must be rotated; there is no
+# default value to fall back to.
+DEFAULT_KAGGLE_KEY = os.environ["KAGGLE_KEY"]
 
 class KaggleTrainerBridge:
     def __init__(

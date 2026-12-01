@@ -8,13 +8,17 @@ import json
 import tempfile
 import pytest
 import sys
+import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+# The bridge reads KAGGLE_KEY from the environment at import time, and the key
+# that used to be committed here must never be echoed back into the test.
+os.environ.setdefault("KAGGLE_KEY", "test-token-not-a-real-key")
 from kaggle_pipeline.kaggle_trainer_bridge import KaggleTrainerBridge
 
 def test_kaggle_bridge_init():
-    bridge = KaggleTrainerBridge(username="test_user", api_token="KGAT_***REMOVED_KAGGLE_KEY***")
+    bridge = KaggleTrainerBridge(username="test_user", api_token="KGAT_test-token-not-a-real-key")
     assert bridge.username == "test_user"
-    assert bridge.api_token == "***REMOVED_KAGGLE_KEY***" # stripped prefix
+    assert bridge.api_token == "test-token-not-a-real-key" # stripped prefix
 
 def test_kernel_metadata_cpu_only():
     bridge = KaggleTrainerBridge()

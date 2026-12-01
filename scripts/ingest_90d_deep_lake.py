@@ -20,7 +20,7 @@ import urllib.request
 import pandas as pd
 from datetime import datetime, timedelta
 
-API_KEY = "***REMOVED_DEEP_LAKE_KEY***"
+API_KEY = os.environ["CRYPTOHFTDATA_API_KEY"]  # no default: the key was committed, so it must be rotated
 BASE_URL = "https://api.cryptohftdata.com/v1"
 DATABASE_DIR = r"W:\database"
 
