@@ -244,10 +244,13 @@ def test_a_row_whose_label_window_crosses_a_boundary_is_dropped():
     bounds = M.state_boundaries(SYMBOL, t0, t1)
     at_155958 = int(dt.datetime(2026, 11, 24, 15, 59, 58, tzinfo=ET).timestamp() * 1000)
     at_155900 = int(dt.datetime(2026, 11, 24, 15, 59, 0, tzinfo=ET).timestamp() * 1000)
-    keep = M.purge_cross_window(np.array([at_155958, at_155900]), bounds, 5000, t1)
+    ts = np.array([at_155958, at_155900])
+    label_ts = ts + 5000
+    keep = M.purge_cross_window(ts, label_ts, bounds, 5000, t1)
     assert keep.tolist() == [False, True]
     # a row with no forward window left on the tape is dropped too
-    assert not M.purge_cross_window(np.array([t1]), bounds, 5000, t1)[0]
+    assert not M.purge_cross_window(np.array([t1]), np.array([t1 + 5000]),
+                                    bounds, 5000, t1)[0]
 
 
 def test_a_row_after_the_last_boundary_is_kept():
@@ -261,9 +264,37 @@ def test_a_row_after_the_last_boundary_is_kept():
     # boundary, so it is kept
     after_last = int(bounds[-1]) + 1000
     assert after_last + 5000 <= t1
-    assert M.purge_cross_window(np.array([after_last]), bounds, 5000, t1)[0]
+    assert M.purge_cross_window(np.array([after_last]), np.array([after_last + 5000]),
+                                bounds, 5000, t1)[0]
     # but a row whose label window runs past the tape is still dropped
-    assert not M.purge_cross_window(np.array([t1 - 1000]), bounds, 5000, t1)[0]
+    assert not M.purge_cross_window(np.array([t1 - 1000]), np.array([t1 + 4000]),
+                                    bounds, 5000, t1)[0]
+
+
+def test_a_toxicity_label_read_after_the_boundary_is_dropped():
+    """The toxicity label is the mid of the first book update at or after q+h.
+
+    When the book is quiet between q+h and the session edge, that first update
+    sits after the edge, so the label is the next state's mid even though no
+    edge lies in (q, q+h].  The cell must not keep such a row.
+    """
+    t0 = int(dt.datetime(2026, 11, 24, 0, 0, tzinfo=ET).timestamp() * 1000)
+    t1 = int(dt.datetime(2026, 11, 26, 12, 0, tzinfo=ET).timestamp() * 1000)
+    bounds = M.state_boundaries(SYMBOL, t0, t1)
+    edge = int(bounds[2])          # the 16:00 close
+    q = edge - 2500
+    # the book is quiet from before q+h until after the edge, so the first
+    # update at or after q+h is the one after the edge
+    book_ts = np.array([q - 1000, edge + 500], dtype=np.int64)
+    label_ts = M._label_timestamps(
+        pd.DataFrame({"ts": np.array([q], dtype=np.int64)}),
+        M.TOXICITY,
+        1000,
+        book_ts,
+    )
+    assert label_ts[0] > edge
+    keep = M.purge_cross_window(np.array([q]), label_ts, bounds, 1000, t1)
+    assert not keep[0]
 
 
 def test_every_cell_states_whether_it_is_usable(tmp_path_factory):

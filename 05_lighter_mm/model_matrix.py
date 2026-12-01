@@ -125,6 +125,7 @@ class SymbolData:
     tox_k_bps: float | None = None
     ts_max: int | None = None
     boundaries: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
+    book_ts: np.ndarray | None = None
 
 
 @dataclass
@@ -218,12 +219,16 @@ def state_boundaries(symbol: str, t0: int, t1: int, step_ms: int = 60_000) -> np
     return grid[changed + 1]
 
 
-def purge_cross_window(ts: np.ndarray, boundaries: np.ndarray, horizon_ms: int,
-                       ts_max: int | None) -> np.ndarray:
-    """Rows whose label window crosses a state boundary, or runs past the tape.
+def purge_cross_window(ts: np.ndarray, label_ts: np.ndarray, boundaries: np.ndarray,
+                       horizon_ms: int, ts_max: int | None) -> np.ndarray:
+    """Rows whose label is decided by another market state, or by a truncated window.
 
-    Both are rows whose label is not the state's own: the first is decided by
-    the next state's prints, the second by a truncated window.
+    `label_ts` is the timestamp the label was actually read at, which is not
+    always `ts + horizon`: the direction label is the extreme over the window
+    `(t, t+H]`, while the toxicity label is the mid of the first book update at
+    or after `q+h`, which can sit later than `q+h` when the book is quiet. A row
+    is kept only when the state at `label_ts` is the row's own state and the
+    window was fully covered.
 
     A row after the last edge has no boundary to cross, so it is kept: only the
     end of the tape can disqualify it.
@@ -232,13 +237,13 @@ def purge_cross_window(ts: np.ndarray, boundaries: np.ndarray, horizon_ms: int,
         return np.ones(0, dtype=bool)
     keep = np.ones(ts.size, dtype=bool)
     if boundaries.size:
-        # a boundary in (ts, ts + horizon] contaminates the label
+        # a boundary in (ts, label_ts] contaminates the label
         idx = np.searchsorted(boundaries, ts, side="right")
         has_next = idx < boundaries.size
         nxt = boundaries[np.clip(idx, 0, boundaries.size - 1)]
-        keep &= ~(has_next & (nxt <= ts + horizon_ms))
+        keep &= ~(has_next & (nxt <= label_ts))
     if ts_max is not None:
-        keep &= (ts + horizon_ms) <= ts_max
+        keep &= label_ts <= ts_max
     return keep
 
 
@@ -264,7 +269,8 @@ def load_symbol_data(cfg: Config, symbol: str) -> SymbolData:
     return SymbolData(symbol=symbol, direction=direction, events=events,
                       k_bps=float(dir_k) if dir_k else (float(k) if k else None),
                       tox_k_bps=float(k) if k else None,
-                      ts_max=ts_max, boundaries=bounds)
+                      ts_max=ts_max, boundaries=bounds,
+                      book_ts=bdf["ts"].to_numpy() if not bdf.empty else None)
 
 
 def _slice(frame: pd.DataFrame, state: str) -> pd.DataFrame:
@@ -277,18 +283,37 @@ def _slice(frame: pd.DataFrame, state: str) -> pd.DataFrame:
     return sub.reset_index(drop=True)
 
 
-def _slice_purged(frame: pd.DataFrame, state: str, horizon_ms: int,
-                  boundaries: np.ndarray, ts_max: int | None) -> pd.DataFrame:
-    """The rows of one market state whose label window stays inside it.
+def _label_timestamps(frame: pd.DataFrame, kind: str, horizon_ms: int,
+                      book_ts: np.ndarray | None) -> np.ndarray:
+    """The timestamp each row's label was read at.
 
-    A row whose forward window reaches into the next state is labelled by the
-    next state's prices, so keeping it would put exactly the cross-state
-    contamination this matrix exists to remove into the cell.
+    The direction label is the extreme mid over the window `(t, t+H]`, so it is
+    read at `t+H`. The toxicity label is the mid of the first book update at or
+    after `q+h`, which can sit later than `q+h` when the book is quiet, so the
+    book's own timeline decides.
+    """
+    ts = frame["ts"].to_numpy()
+    if kind == TOXICITY and book_ts is not None and book_ts.size:
+        j = np.searchsorted(book_ts, ts + horizon_ms, side="left")
+        j = np.minimum(j, book_ts.size - 1)
+        return book_ts[j]
+    return ts + horizon_ms
+
+
+def _slice_purged(frame: pd.DataFrame, state: str, kind: str, horizon_ms: int,
+                  boundaries: np.ndarray, ts_max: int | None,
+                  book_ts: np.ndarray | None) -> pd.DataFrame:
+    """The rows of one market state whose label was read inside that state.
+
+    A row whose label is decided by the next state's prices is kept out, because
+    that is exactly the cross-state contamination this matrix exists to remove.
     """
     sub = _slice(frame, state)
     if sub.empty or "ts" not in sub.columns or horizon_ms <= 0:
         return sub
-    keep = purge_cross_window(sub["ts"].to_numpy(), boundaries, horizon_ms, ts_max)
+    label_ts = _label_timestamps(sub, kind, horizon_ms, book_ts)
+    keep = purge_cross_window(sub["ts"].to_numpy(), label_ts, boundaries,
+                              horizon_ms, ts_max)
     return sub[keep].reset_index(drop=True)
 
 
@@ -315,14 +340,14 @@ def plan(cfg: Config, data: SymbolData) -> list[Cell]:
     for state in choose_states(cfg, data):
         d = Cell(symbol=data.symbol, state=state, kind=DIRECTION)
         d.horizon_s = int(cfg.horizon_s)
-        d.frame = _slice_purged(data.direction, state, dir_horizon_ms,
-                                data.boundaries, data.ts_max)
+        d.frame = _slice_purged(data.direction, state, DIRECTION, dir_horizon_ms,
+                                data.boundaries, data.ts_max, data.book_ts)
         d.k_bps = data.k_bps
         cells.append(d)
         for h in cfg.horizons:
             t = Cell(symbol=data.symbol, state=state, kind=TOXICITY, horizon_s=int(h))
-            t.frame = _slice_purged(data.events, state, int(h) * 1000,
-                                    data.boundaries, data.ts_max)
+            t.frame = _slice_purged(data.events, state, TOXICITY, int(h) * 1000,
+                                    data.boundaries, data.ts_max, data.book_ts)
             t.k_bps = data.tox_k_bps
             cells.append(t)
     return cells
@@ -365,10 +390,14 @@ def _fill_direction(cfg: Config, cell: Cell) -> None:
             models[target] = m
             continue
         path = os.path.join(out_dir, f"{target}.json")
+        # The saved meta carries `usable` explicitly: the repo's loader reads a
+        # missing key as usable, so a cell whose model was rejected would be
+        # loaded as a working gate.
         booster.save(path, meta={"venue": cfg.venue, "symbol": cell.symbol,
                                  "target": target, "kind": DIRECTION, "state": cell.state,
                                  "k_bps": cell.k_bps, "horizon_s": cell.horizon_s,
                                  "grid_ms": cfg.grid_ms, "threshold": m.get("threshold"),
+                                 "usable": bool(m.get("usable", False)),
                                  "trained_at_ms": _now_ms()})
         m["path"] = _rel(cfg, path)
         models[target] = m
@@ -452,9 +481,21 @@ def write_kind_metrics(cfg: Config, cells: list[Cell]) -> None:
         out_dir = cell_dir(cfg, group[0].symbol, state, kind)
         _write_json(os.path.join(out_dir, "metrics.json"), {
             "venue": cfg.venue, "symbol": group[0].symbol, "state": state, "kind": kind,
-            "horizons": {str(c.horizon_s): {"trained": c.trained, "skipped": c.skipped,
-                                             "path": c.path, "metrics": c.metrics}
-                         for c in group},
+            # Every horizon states whether it is usable, so a reader never has to
+            # infer it from a missing key, and every horizon carries the k that
+            # scaled its labels.
+            "horizons": {
+                str(c.horizon_s): {
+                    "trained": c.trained,
+                    "usable": bool(c.metrics.get("usable", False)) if c.metrics else False,
+                    "k_bps": c.k_bps,
+                    "horizon_s": c.horizon_s,
+                    "skipped": c.skipped,
+                    "path": c.path,
+                    "metrics": c.metrics,
+                }
+                for c in group
+            },
         })
 
 
