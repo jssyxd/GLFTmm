@@ -241,6 +241,7 @@ class GrvtLive:
         )
         self.orders_sent = 0
         self.orders_cancelled = 0
+        self._order_counter = 0
         self._dead_man_task: asyncio.Task | None = None
 
     async def close(self) -> None:
@@ -347,6 +348,16 @@ class GrvtLive:
                 return order
         return None
 
+    def _next_client_order_id(self) -> int:
+        """A client order id, unique within the process.
+
+        A timestamp alone collides when two orders are made in the same
+        millisecond, and the venue refuses a second order carrying a client
+        order id that is still active. The counter is what makes it unique.
+        """
+        self._order_counter += 1
+        return (1 << 63) | ((int(time.time() * 1000) & 0x3FFF_FFFF) << 20) | (self._order_counter & 0xFFFFF)
+
     async def place_post_only(
         self,
         instrument: str,
@@ -372,7 +383,7 @@ class GrvtLive:
             )
 
         if client_order_id is None:
-            client_order_id = (1 << 63) | (int(time.time() * 1000) & 0x7FFF_FFFF)
+            client_order_id = self._next_client_order_id()
 
         if self.dry_run:
             self.orders_sent += 1

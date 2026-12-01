@@ -134,7 +134,14 @@ class GrvtMarketMaker:
             return None, None
 
         mid = (bid + ask) / 2
-        tick = Decimal(str(getattr(params, "tick_bps", 2.0))) / 10000 * mid
+
+        # The price has to sit on the venue's own tick. The parameter's tick in
+        # basis points is a starting point, not the venue's grid, and a price
+        # off the grid is refused.
+        try:
+            tick = self.client.instrument(state.symbol).tick_size
+        except Exception:  # noqa: BLE001
+            tick = Decimal(str(getattr(params, "tick_bps", 2.0))) / 10000 * mid
         if tick <= 0:
             return None, None
 
