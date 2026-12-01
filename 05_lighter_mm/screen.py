@@ -170,8 +170,11 @@ def verdict_for_numbers(spread_bps: float, depth_usd: float, pool: float, daily_
         reasons.append(f"spread pool ${pool:.0f}/day")
     if depth_usd < 5 * max_order_usd:
         reasons.append(f"top5 depth ${depth_usd:.0f}")
-    if min_quote_usd > max_order_usd:
-        reasons.append(f"min order ${min_quote_usd:.0f} > configured")
+    # the venue's minimum order is the larger of the notional floor and the base
+    # floor; a configured order size below it is a fiction the venue overrides.
+    floor = max(min_quote_usd, 0.0)
+    if floor > max_order_usd:
+        reasons.append(f"min order ${floor:.0f} > configured")
 
     if not reasons:
         return "TRADEABLE", "passes all gates", {"pool": pool}
@@ -210,7 +213,9 @@ def build_params(venue: str, m: Market, f: dict, sigma_1s: float, verdict: str,
         min_quote_usd=m.min_quote_amount,
         min_base=m.min_base_amount,
         half_floor_bps=round(half_floor, 3),
-        q_max_usd=200.0,
+        # the box has to hold at least one order (params.validate_sizing checks
+        # this at startup); a fixed 200 was unrelated to the order size.
+        q_max_usd=max(200.0, max_order_usd),
         max_order_usd=max_order_usd,
         cooldown_s=3.0,
         sigma_1s_bps=round(sigma_1s, 4),

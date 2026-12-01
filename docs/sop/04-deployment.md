@@ -211,7 +211,7 @@ systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-
 
 ---
 
-## 4. 运行期必须成立的 13 条不变量
+## 4. 运行期必须成立的 15 条不变量
 
 1. **启动先清场**：`run_mm` 在 `run()` 里先对每个 market `cancel_all`。
    否则上一次进程的挂单会累积（实测 4 笔堆积，导致重复成交风险）。
@@ -220,8 +220,13 @@ systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-
    而且**不会抛异常给策略**（订单被静默拒），退出时就会留仓。
 4. **平仓价必须穿价**：买用 `best_ask×1.01`，卖用 `best_bid×0.99`。
    方向写反会让单子挂在本方价位、IOC 直接过期（实战踩过两次）。
-5. **notional ≥ min_quote×1.05**：Lighter 的 `min_quote_amount`（INTC/Q​​QQ 均为 $10）
-   与 size 向下取整会撞出 `21706 invalid order base or quote amount`。
+5. **单量必须按限价算，且向上取整到场地网格**：场地校验的是**订单自身限价下的名义额**，
+   不是 mid 下的名义额。按 mid 定量再挂到 touch 外的 bid 上，就会算出 9.98 < 10.00 而撞出
+   `21706 invalid order base or quote amount`（Lighter）/ `2066 NotionalBelowMinimum`（GRVT，
+   错误文案明确 "try again with a higher price or size"）。
+   唯一实现是 `params.size_for_notional()`：**先满足名义额下限与最小合约数下限，再向上取整到
+   `10^-size_decimals` 网格**。向下取整就是撞下限的原因。
+   两侧限价不同 → **两侧单量不同**（`quote_pair` 返回 `size_bid` / `size_ask`）。
 6. **价格/数量是整数**：`price × 10^price_decimals`、`size × 10^size_decimals`，
    `trigger_price` 传 int 0；否则 `TypeError: 'float' object cannot be interpreted as an integer`。
 7. **库存来自账户轮询**：每 2 s 拉 `/api/v1/account`，`position` 带 `sign`，`open_order_count` 才是真实挂单数
@@ -246,8 +251,39 @@ systemctl show -p ActiveState -p SubState -p NRestarts -p MemoryCurrent lighter-
     而不是 2 秒轮询的净仓位变化。后者**看不见同一窗口内开仓又平仓的往返**：
     实测漏检 20%（INTC 58%、QQQ 88%），即每笔成交经济性都算不准。
     该模式需要 `--live` 与 `--fill-log`，并会自行开启 `--auth-poll`（订单历史要签名 token）。
+14. **库存箱按"成交后"判定，且减仓方向永不拦截**：`params.inventory_allows()` 判的是
+    **这笔单成交后**的持仓，不是现在的持仓。旧判法（`inv_usd < q_max_usd`）会授权
+    **恰好撑破箱子的那一笔**：cap $12、订单 $10.5 时，空仓放单 → 成交到 $10.5 →
+    `10.5 < 12` 又成立 → 再下一笔 → 持仓 $21 对 $12 的箱子。
+    减仓方向永不拦截（否则仓位无法缩小，见第 10 条的死锁）。
+    容差取**恰好一个网格步长的名义额**（向上取整的舍入上界），否则 cap 等于单量时箱子不可达、
+    bot 会静默地永不报价。
+15. **启动期校验单量与库存箱**：`params.validate_sizing()` 检查
+    `max_order_usd ≥ 场地最小单` 且 `q_max_usd ≥ max_order_usd`。
+    违反时 **live 模式拒绝启动**（exit 2）——带着无法执行的配置上线等于用真钱试错。
+    Lighter 的 $10 最小单对 $20 账户就是这种情形（单仓 = 半个账户，结构性）。
 
-### 4.1 `--profile` 与 `--fills-from-venue` 的用法
+### 4.1 场地的下单约束（Lighter vs GRVT）
+
+实测数据见 `05_lighter_mm/measurements/grvt_instruments_20261201.json`
+（生产环境 `POST https://market-data.grvt.io/lite/v1/instruments` 读取）。
+
+| | Lighter | GRVT（RWA 永续） |
+|---|---|---|
+| 最小订单名义额 | **$10**（`min_quote_amount`） | **$5**（`min_notional`，99 只股票 + 15 只商品全是 $5） |
+| 最小合约数 | `min_base_amount`（每标的） | `min_size`（同时是**步长**，错误码 2065） |
+| 名义额校验价 | 订单自身限价 | 订单自身限价（错误码 2066 文案明确） |
+| 数量网格 | `10^-size_decimals` | `10^-base_decimals`（RWA 为 9） |
+| 持仓硬上限 | 无 | `max_position_size`（错误码 2081/2083） |
+| 最小单例外 | — | BTC $100、ETH/LTC/LINK/BCH $20 |
+
+**这决定了"单仓位 = 半个账户"在两个场所的答案**：
+$20 账户在 Lighter 上最小仓位是 $10（50%，结构性，加钱或换场所才可解）；
+在 GRVT 上是 $5（25%，可行）。这是迁移评估里最实质的一个变量。
+
+GRVT 的最小额例外只有加密币（BTC $100 等），RWA 标的全是 $5。
+
+### 4.2 `--profile` 与 `--fills-from-venue` 的用法
 
 ```bash
 # Premium 账户：撤单延迟 0 ms，定价内核随之变宽
@@ -266,7 +302,13 @@ python 05_lighter_mm/screen.py --venues rh --profile rh-premium
 |---|---|---|
 | `20558 restricted jurisdiction` | 机房受限 | 换机房；只读用途保留 |
 | `21739 not enough margin` | 双边报价/多标的超保证金 | 单标的轮转；降 `q-max-usd` |
-| `21706 invalid order base or quote amount` | notional < min_quote 或缩放错 | `max(order, min_quote×1.05)`，size 向上取整 |
+| `21706 invalid order base or quote amount` | 名义额 < min_quote，或数量取整方向错 | 用 `params.size_for_notional()`：按**限价**算名义额、**向上**取整到网格（不变量 5） |
+| `2066 NotionalBelowMinimum`（GRVT） | 同上 | 同上；GRVT RWA 最小额 $5 |
+| `2067 PositionClosingNotionalBelowMinimum`（GRVT） | 平仓单名义额低于最小额 | 仓位太小无法用普通单平掉；避免留下小于最小单的残仓 |
+| `2065 InvalidContractGrainSize`（GRVT） | 数量不是 `min_size` 的整数倍 | 按 `min_size` 对齐（Lighter 是 `10^-size_decimals`） |
+| `2081 MaximumPositionSizeExceeded`（GRVT） | 超过 `max_position_size` | 减仓；该上限由品种规定，不可调 |
+| 启动即退出（exit 2）、日志有 `sizing config:` | 单量/库存箱与场地最小额不匹配 | 按不变量 15 修 `max_order_usd` / `q_max_usd` |
+| 持仓超过 `q_max_usd` | 旧版按"当前持仓"判箱，放行了撑破箱子的那一笔 | 已修为按"成交后"判定（不变量 14） |
 | `OrderExpiry is invalid` | IOC 用了 `-1` | IOC 用 `0` |
 | `SDK signature mismatch` | 旧 SDK 签名 | `(url, account, {idx: key})` |
 | `no running event loop` | signer 在 `asyncio.run` 外构造 | 在 `run()` 内构造 |

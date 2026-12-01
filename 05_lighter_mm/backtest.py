@@ -69,7 +69,8 @@ def run(book: list[dict], trades: list[dict], p: P.SymbolParams, half_bps_overri
     live_bid = live_ask = 0.0
     live_bid_ts = live_ask_ts = -10**15
     pending_bid_at = pending_ask_at = None       # cancel effective time
-    quote_size = 0.0
+    quote_size_bid = 0.0
+    quote_size_ask = 0.0
     next_requote = book_ts[0]
     tidx = 0
     session_blocks = 0
@@ -101,19 +102,24 @@ def run(book: list[dict], trades: list[dict], p: P.SymbolParams, half_bps_overri
             smult = smult if session_scaling else 1.0
             sigma = max(p.sigma_1s_bps, (ba - bb) / mid * 1e4 * 0.25)
             q = P.quote_pair(p, mid, inv * mid, sigma, 0.0, 0.0, smult, bb, ba)
-            target_bid = q["bid"] if abs(inv * mid) < q_max_usd else 0.0
-            target_ask = q["ask"] if abs(inv * mid) < q_max_usd or inv > 0 else q["ask"]
-            if inv * mid >= q_max_usd:
-                target_bid = 0.0
-            if inv * mid <= -q_max_usd:
-                target_ask = 0.0
+            inv_usd = inv * mid
+            # The same box rule as the live loop (params.inventory_allows): checked on
+            # the position AFTER the fill, and never blocking the reducing side.
+            # The old backtest code used abs(inv*mid) < q_max, which both allowed the
+            # box to be breached by the order it authorised and blocked the buy that
+            # would shrink an oversized short.
+            allow_bid = P.inventory_allows(p, inv_usd, q_max_usd, q["size_bid"], q["bid"], "buy")
+            allow_ask = P.inventory_allows(p, inv_usd, q_max_usd, q["size_ask"], q["ask"], "sell")
+            target_bid = q["bid"] if allow_bid else 0.0
+            target_ask = q["ask"] if allow_ask else 0.0
             if half_bps_override is not None:
                 hb = mid * half_bps_override * 1e-4
                 target_bid = p.round_price(min(mid - hb, bb), "bid") if target_bid else 0.0
                 target_ask = p.round_price(max(mid + hb, ba), "ask") if target_ask else 0.0
-            desired_size = p.round_size(min(p.max_order_usd, max(p.min_quote_usd, 10.0)) / mid)
-            if desired_size < p.min_base:
-                desired_size = p.round_size(p.min_base)
+            # sizes follow the FINAL prices: the venue validates the notional at the
+            # order's own limit price, so a half-spread override changes the size.
+            size_bid = P.size_for_notional(p, target_bid, p.max_order_usd) if target_bid else 0.0
+            size_ask = P.size_for_notional(p, target_ask, p.max_order_usd) if target_ask else 0.0
 
             if target_bid and (live_bid == 0 or abs(live_bid - target_bid) >= p.tick - 1e-12):
                 if live_bid:
@@ -123,7 +129,7 @@ def run(book: list[dict], trades: list[dict], p: P.SymbolParams, half_bps_overri
                 # new order takes effect immediately once the cancel lands
                 live_bid = target_bid if pending_bid_at is None else 0.0
                 if pending_bid_at is None:
-                    quote_size = desired_size
+                    quote_size_bid = size_bid
             if target_ask and (live_ask == 0 or abs(live_ask - target_ask) >= p.tick - 1e-12):
                 if live_ask:
                     pending_ask_at = ts + latency_ms
@@ -131,16 +137,16 @@ def run(book: list[dict], trades: list[dict], p: P.SymbolParams, half_bps_overri
                 live_ask_ts = ts
                 live_ask = target_ask if pending_ask_at is None else 0.0
                 if pending_ask_at is None:
-                    quote_size = desired_size
+                    quote_size_ask = size_ask
 
         else:
             tr = ev
             px, sz = tr["p"], tr["s"]
             # bid side
-            if live_bid and quote_size > 0:
+            if live_bid and quote_size_bid > 0:
                 hit = px < live_bid if fill_rule == "through" else px <= live_bid
                 if hit:
-                    fill_sz = min(quote_size, sz)
+                    fill_sz = min(quote_size_bid, sz)
                     inv += fill_sz
                     cash -= fill_sz * live_bid
                     m5 = mid_at(book_ts, book_mid, ts + 5000)
@@ -149,14 +155,14 @@ def run(book: list[dict], trades: list[dict], p: P.SymbolParams, half_bps_overri
                                   "mid_1s": mid_at(book_ts, book_mid, ts + 1000),
                                   "mid_5s": m5,
                                   "quote_age_ms": ts - live_bid_ts})
-                    quote_size -= fill_sz
-                    if quote_size <= 0:
-                        live_bid, quote_size = 0.0, 0.0
+                    quote_size_bid -= fill_sz
+                    if quote_size_bid <= 0:
+                        live_bid, quote_size_bid = 0.0, 0.0
             # ask side
-            if live_ask and quote_size > 0:
+            if live_ask and quote_size_ask > 0:
                 hit = px > live_ask if fill_rule == "through" else px >= live_ask
                 if hit:
-                    fill_sz = min(quote_size, sz)
+                    fill_sz = min(quote_size_ask, sz)
                     inv -= fill_sz
                     cash += fill_sz * live_ask
                     m5 = mid_at(book_ts, book_mid, ts + 5000)
@@ -165,9 +171,9 @@ def run(book: list[dict], trades: list[dict], p: P.SymbolParams, half_bps_overri
                                   "mid_1s": mid_at(book_ts, book_mid, ts + 1000),
                                   "mid_5s": m5,
                                   "quote_age_ms": ts - live_ask_ts})
-                    quote_size -= fill_sz
-                    if quote_size <= 0:
-                        live_ask, quote_size = 0.0, 0.0
+                    quote_size_ask -= fill_sz
+                    if quote_size_ask <= 0:
+                        live_ask, quote_size_ask = 0.0, 0.0
 
     end_mid = book_mid[-1]
     span_h = max(1e-9, (book_ts[-1] - book_ts[0]) / 3.6e6)
@@ -215,7 +221,8 @@ def run(book: list[dict], trades: list[dict], p: P.SymbolParams, half_bps_overri
         "median_markout_5s_bps": round(med_markout, 3),
         "session_blocks": session_blocks,
         "half_bps_override": half_bps_override,
-        "quote_size": quote_size,
+        "quote_size_bid": quote_size_bid,
+        "quote_size_ask": quote_size_ask,
         "_fills": fills,
     }
 

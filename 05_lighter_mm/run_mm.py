@@ -576,11 +576,16 @@ class MarketMaker:
 
         # 6. inventory hard box + cooldown
         cooling = {s: (now_ms - st.last_fill_ms[s]) < p.cooldown_s * 1000 for s in ("buy", "sell")}
-        allow_buy = inv_usd < p.q_max_usd and not cooling["buy"] and p_down < st.thresholds["y_down"]
-        allow_sell = inv_usd > -p.q_max_usd and not cooling["sell"] and p_up < st.thresholds["y_up"]
+        # The box is checked against where a fill leaves us, not where we are now:
+        # the old check (inv_usd < q_max) authorised the very order that broke it.
+        # The reducing side is never blocked, so a position can always be shrunk.
+        allow_buy = (P.inventory_allows(p, inv_usd, p.q_max_usd, q["size_bid"], q["bid"], "buy")
+                     and not cooling["buy"] and p_down < st.thresholds["y_down"])
+        allow_sell = (P.inventory_allows(p, inv_usd, p.q_max_usd, q["size_ask"], q["ask"], "sell")
+                      and not cooling["sell"] and p_up < st.thresholds["y_up"])
 
-        await self.reconcile(st, "buy", q["bid"] if allow_buy else 0.0, q["size"], now_ms)
-        await self.reconcile(st, "sell", q["ask"] if allow_sell else 0.0, q["size"], now_ms)
+        await self.reconcile(st, "buy", q["bid"] if allow_buy else 0.0, q["size_bid"], now_ms)
+        await self.reconcile(st, "sell", q["ask"] if allow_sell else 0.0, q["size_ask"], now_ms)
 
         if time.time() - self.last_heartbeat > 5:
             self.last_heartbeat = time.time()
@@ -696,8 +701,22 @@ class MarketMaker:
         px = ba * 1.01 if side == "buy" else bb * 0.99
         q = 10 ** p.size_decimals
         size = math.ceil(abs(st.inv) * q) / q
+        px = p.round_price(px, side)
+        # Dust positions: the close order's notional can fall under the venue's
+        # minimum.  Lighter exempts taker orders from the minimums ("Minimums
+        # apply to maker orders"), so an IOC close goes through; GRVT has a
+        # dedicated error for it (2067 PositionClosingNotionalBelowMinimum),
+        # so the same order would be rejected.  Say so instead of failing
+        # silently, and keep the size exact (a reduce-only order larger than
+        # the position is rejected too: 2401/2402).
+        notional = size * px
+        if notional < p.min_quote_usd:
+            log.warning("%s close position %s %.6f @ %.4f is $%.2f, under the venue "
+                        "minimum $%.2f: the venue may reject the close",
+                        p.symbol, side, size, px, notional, p.min_quote_usd)
+            st.stats["close_below_min"] += 1
         o = Order(market_id=p.market_id, symbol=p.symbol, side=side,
-                  price=p.round_price(px, side), size=size,
+                  price=px, size=size,
                   client_id=int(time.time() * 1000) % 2**31,
                   meta={"price_decimals": p.price_decimals, "size_decimals": p.size_decimals,
                         "reduce_only": True,
@@ -855,6 +874,7 @@ def main() -> int:
         return 2
 
     states: dict[str, SymbolState] = {}
+    sizing_problems: list[str] = []
     for s in syms:
         key = f"{a.venue}:{s}"
         if key in cfg:
@@ -873,12 +893,30 @@ def main() -> int:
             p.max_order_usd = a.max_order_usd
         if a.q_max_usd:
             p.q_max_usd = a.q_max_usd
+        # Startup check: a sizing configuration the venue cannot execute is a
+        # misconfiguration, not a market condition.  Fail loudly instead of
+        # discovering it as a live rejection (Lighter 21706 / GRVT 2066).
+        ref_px = reg[s].last_price or 0.0
+        for problem in P.validate_sizing(p, ref_px):
+            log.error("%s: %s", s, problem)
+            sizing_problems.append(f"{s}: {problem}")
         st = SymbolState(p, p.max_order_usd, dry=not a.live, vpin_bucket_usd=bucket)
         st.tox_dir_override = a.tox_models or None
         st.no_tox = a.no_tox
         st.load_models(a.artifacts)
         log.info("%s: vpin bucket $%.0f (24h ntl $%.0f)", s, bucket, reg[s].daily_ntl)
         states[s] = st
+
+    if sizing_problems:
+        for msg in sizing_problems:
+            log.error("sizing config: %s", msg)
+        if a.live:
+            # Going live with a configuration the venue cannot execute turns a
+            # misconfiguration into a live rejection (and possibly a position
+            # the bot cannot shrink).  Refuse to start.
+            log.critical("refusing to start live with %d sizing problem(s)", len(sizing_problems))
+            return 2
+        log.warning("dry-run continues with %d sizing problem(s)", len(sizing_problems))
 
     # the SDK's SignerClient creates an aiohttp session in __init__, which needs a running
     # event loop; build it inside run() and hand it to the maker then.
