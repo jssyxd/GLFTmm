@@ -242,6 +242,9 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
     test_rows = max(args.min_test_rows, int(math.ceil(args.test_min * per_min)))
     folds = make_row_folds(ts, train_rows, test_rows, purge_ms, gap_ms,
                            args.anchored)
+    if len(folds) > args.max_folds:
+        idx = np.linspace(0, len(folds) - 1, args.max_folds).round().astype(int)
+        folds = [folds[i] for i in idx]
     if len(folds) < args.min_folds:
         cell.skipped = (f"only {len(folds)} fold(s) fit the "
                         f"{train_rows}+{test_rows} row budget")
@@ -449,6 +452,9 @@ def main() -> int:
     ap.add_argument("--gap-min", type=float, default=5.0)
     ap.add_argument("--anchored", action="store_true")
     ap.add_argument("--min-folds", type=int, default=2)
+    ap.add_argument("--max-folds", type=int, default=120,
+                    help="evenly sample at most this many folds: a 95 k-row tape "
+                         "yields ~350 folds, and each one is a full booster fit")
     ap.add_argument("--min-rows", type=int, default=300,
                     help="rows a cell needs before it is trained (a per-state cell "
                          "holds far fewer rows than the pooled tape)")
