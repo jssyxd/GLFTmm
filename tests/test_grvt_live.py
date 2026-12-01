@@ -8,6 +8,10 @@ from pathlib import Path
 
 import pytest
 
+# The GRVT maker needs the official Python SDK, which is a local checkout and
+# not a dependency of this repository. The test skips where it is absent.
+pytest.importorskip("grvt")
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "grvt_mm"))
 
 from grvt_live import (  # noqa: E402
