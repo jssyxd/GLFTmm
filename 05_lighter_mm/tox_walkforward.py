@@ -177,6 +177,25 @@ def _session_of(ts_ms: int, symbol: str) -> str:
     return regime_mod.session_of(int(ts_ms), symbol).name
 
 
+def _session_names(ts_values, symbol: str) -> np.ndarray:
+    """Session name per timestamp, memoised per minute.
+
+    regime.session_of builds a timestamp on every call; a fold asks for every
+    row of its test window and a 95 k-row tape has ~300 folds, so the naive loop
+    spends minutes in calendar arithmetic (55 min of a VARIATIONAL run).
+    Sessions change on minute boundaries, so a per-minute key is exact.
+    """
+    cache: dict[int, str] = {}
+    out = []
+    for t in ts_values:
+        k = int(t) // 60_000
+        n = cache.get(k)
+        if n is None:
+            n = cache[k] = _session_of(t, symbol)
+        out.append(n)
+    return np.array(out)
+
+
 def attach_session(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
     if df is None or df.empty or "ts" not in df.columns:
         return df
@@ -283,7 +302,7 @@ def train_cell(cell: Cell, args, feats: list[str]) -> dict:
         m["val_precision"] = val_stats.get("precision")
         m["val_recall"] = val_stats.get("recall")
         # per market state inside the fold's test window
-        sess = np.array([_session_of(t, cell.symbol) for t in te["ts"].to_numpy()])
+        sess = _session_names(te["ts"].to_numpy(), cell.symbol)
         m["per_session"] = {}
         for name in sorted(set(sess.tolist())):
             idx = sess == name
@@ -516,6 +535,12 @@ def main() -> int:
                 sub = events.sort_values("ts").reset_index(drop=True)
             else:
                 sub = events[events["session"] == state].sort_values("ts").reset_index(drop=True)
+                if len(sub) == len(events):
+                    # a 24/7 market's only state IS the pooled tape: training it
+                    # again produces the same numbers under a second name
+                    print(f"[wf-tox] {args.venue}:{symbol:10s} {state:10s} "
+                          f"equals the pooled tape -> skipped", flush=True)
+                    continue
             for h in args.horizons:
                 cell = Cell(args.venue, sym, state, h, frame=sub, k_bps=k)
                 m = train_cell(cell, args, feats)
