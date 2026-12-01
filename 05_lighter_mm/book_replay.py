@@ -137,9 +137,59 @@ def iter_books(files: list[str], max_levels: int = MAX_LEVELS,
         stats["invalid"] = len(keep.invalid)
 
 
+def parquet_frames(root: str, venue: str, symbol: str) -> tuple[str | None, str | None]:
+    """The columnar frames for this market, if the tree has them.
+
+    scripts/build_live_dataset.py writes books_<venue>_<sym>.parquet (ts, b, a —
+    the same rows iter_books yields) and trades_<venue>_<sym>.parquet.  Reading
+    those instead of replaying every JSONL frame gives the same books and is the
+    difference between a backtest that starts in seconds and one that does not.
+    """
+    for sep in ("_", "-"):
+        stem = f"{venue}_{symbol.replace('/', sep)}"
+        bpath = os.path.join(root, f"books_{stem}.parquet")
+        if os.path.exists(bpath):
+            return bpath, os.path.join(root, f"trades_{stem}.parquet")
+    return None, None
+
+
 def load_books(root: str, venue: str, symbol: str, max_levels: int = MAX_LEVELS,
                stats: dict | None = None) -> list[dict]:
+    bpath, _ = parquet_frames(root, venue, symbol)
+    if bpath:
+        import pandas as pd
+
+        df = pd.read_parquet(bpath)
+        if "b" in df.columns:  # full levels
+            return [{"ts": int(t), "b": [[float(x) for x in lv] for lv in b],
+                     "a": [[float(x) for x in lv] for lv in a]}
+                    for t, b, a in zip(df["ts"], df["b"], df["a"])]
+        # the compact frame: the touch is all backtest.run() reads
+        return [{"ts": int(t), "b": [[float(bb), float(bsz)]],
+                 "a": [[float(ba), float(asz)]]}
+                for t, bb, bsz, ba, asz in zip(df["ts"], df["bb"], df["bsz"],
+                                               df["ba"], df["asz"])]
     return list(iter_books(book_files(root, venue, symbol), max_levels=max_levels, stats=stats))
+
+
+def load_trades(root: str, venue: str, symbol: str) -> list[dict]:
+    _, tpath = parquet_frames(root, venue, symbol)
+    if tpath and os.path.exists(tpath):
+        import pandas as pd
+
+        df = pd.read_parquet(tpath)
+        # backtest.run() reads the recording column names, not the frame's
+        return [{"ts": int(r.ts), "p": float(r.px), "s": float(r.sz),
+                 "usd": float(r.usd), "side": r.side}
+                for r in df.itertuples(index=False)]
+    d = os.path.join(root, venue, symbol.replace("/", "_"))
+    out = []
+    for f in sorted(glob.glob(os.path.join(d, "trades-*.jsonl"))):
+        for line in open(f, encoding="utf-8"):
+            r = json.loads(line)
+            out.append({"ts": r["ts"], "p": r["p"], "s": r["s"],
+                        "usd": r["usd"], "side": r["side"]})
+    return out
 
 
 def main() -> int:

@@ -41,13 +41,61 @@ except ImportError:  # pragma: no cover
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import regime as regime_mod  # noqa: E402
+import book_replay as BR  # noqa: E402
 from book_replay import book_files, iter_books  # noqa: E402
 
 EPS = 1e-9
 
 
 # --------------------------------------------------------------------------- IO
+BOOK_COLUMNS = ["ts", "bb", "bsz", "ba", "asz", "bid5", "ask5", "bid5px", "ask5px"]
+
+
+def frames_from_books(books) -> pd.DataFrame:
+    """Top-of-book frame from (ts, b, a) triples — replay rows or parquet columns.
+
+    Same columns and same dedup as the JSONL path, so a caller cannot tell which
+    source produced the frame.
+    """
+    rows = []
+    for ts, b, a in books:
+        rows.append(top_of_book_row(ts, b, a))
+    return frames_from_rows(rows)
+
+
+def top_of_book_row(ts, b, a) -> tuple:
+    """One BOOK_COLUMNS row from a replayed book."""
+    return (int(ts), b[0][0], b[0][1], a[0][0], a[0][1],
+            sum(p * s for p, s in b[:5]), sum(p * s for p, s in a[:5]),
+            b[min(4, len(b) - 1)][0], a[min(4, len(a) - 1)][0])
+
+
+def frames_from_rows(rows: list[tuple]) -> pd.DataFrame:
+    """Sort/dedup a list of BOOK_COLUMNS rows (the frame every consumer gets)."""
+    df = pd.DataFrame(rows, columns=BOOK_COLUMNS)
+    if not df.empty:
+        df.sort_values("ts", inplace=True, kind="mergesort")
+        df.drop_duplicates(subset=["ts"], inplace=True, keep="last")
+        df.reset_index(drop=True, inplace=True)
+    return df
+
+
 def load_recording(root: str, venue: str, symbol: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Top-of-book + trades for one market, from parquet if the tree has it.
+
+    scripts/build_live_dataset.py writes books_<venue>_<sym>.parquet (ts, b, a —
+    the replay rows) and trades_<venue>_<sym>.parquet next to the tape.  A caller
+    pointed at that directory reads one columnar file per symbol instead of
+    replaying every JSONL frame and gets the same frames as the recording path.
+    """
+    bpath, tpath = BR.parquet_frames(root, venue, symbol)
+    if bpath:
+        bdf = pd.read_parquet(bpath, columns=BOOK_COLUMNS)
+        if tpath and os.path.exists(tpath):
+            tdf = pd.read_parquet(tpath, columns=["ts", "px", "sz", "usd", "side"])
+        else:
+            tdf = pd.DataFrame(columns=["ts", "px", "sz", "usd", "side"])
+        return bdf, tdf
     d = os.path.join(root, venue, symbol.replace("/", "_"))
     books = []
     for r in iter_books(book_files(root, venue, symbol)):
@@ -60,13 +108,20 @@ def load_recording(root: str, venue: str, symbol: str) -> tuple[pd.DataFrame, pd
         for line in open(f, encoding="utf-8"):
             r = json.loads(line)
             trades.append((r["ts"], r["p"], r["s"], r["usd"], r["side"]))
-    bdf = pd.DataFrame(books, columns=["ts", "bb", "bsz", "ba", "asz", "bid5", "ask5", "bid5px", "ask5px"])
+    bdf = pd.DataFrame(books, columns=BOOK_COLUMNS)
     tdf = pd.DataFrame(trades, columns=["ts", "px", "sz", "usd", "side"])
-    for df in (bdf, tdf):
-        if not df.empty:
-            df.sort_values("ts", inplace=True, kind="mergesort")
-            df.drop_duplicates(subset=["ts"], inplace=True, keep="last")
-            df.reset_index(drop=True, inplace=True)
+    # books collapse to one row per stamp (the frame is indexed by ts); trades do
+    # NOT: several prints can share a millisecond, and dropping them halves the
+    # recorded flow (rh:CRWV 5,525 -> 2,749 prints), which understates every
+    # trade-count feature and every markout sample built from this frame
+    if not bdf.empty:
+        bdf.sort_values("ts", inplace=True, kind="mergesort")
+        bdf.drop_duplicates(subset=["ts"], inplace=True, keep="last")
+        bdf.reset_index(drop=True, inplace=True)
+    if not tdf.empty:
+        tdf.sort_values("ts", inplace=True, kind="mergesort")
+        tdf.drop_duplicates(inplace=True, keep="last")
+        tdf.reset_index(drop=True, inplace=True)
     return bdf, tdf
 
 

@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import params as P  # noqa: E402
 import regime as R  # noqa: E402
-from book_replay import load_books  # noqa: E402
+from book_replay import load_books, load_trades  # noqa: E402
 
 
 def mid_at(book_ts: list[int], book_mid: list[float], t: int) -> float:
@@ -253,13 +253,9 @@ def main() -> int:
         p = cfg[key]
 
     book = load_books(a.root, a.venue, a.symbol)
-    trades = []
+    # parquet when the tree has it (scripts/build_live_dataset.py), JSONL otherwise
+    trades = load_trades(a.root, a.venue, a.symbol)
     d = os.path.join(a.root, a.venue, a.symbol.replace("/", "_"))
-    import glob
-    for f in sorted(glob.glob(os.path.join(d, "trades-*.jsonl"))):
-        for line in open(f, encoding="utf-8"):
-            r = json.loads(line)
-            trades.append({"ts": r["ts"], "p": r["p"], "s": r["s"], "usd": r["usd"], "side": r["side"]})
     if not book:
         print(f"[backtest] no replayable books for {key} under {d}")
         return 2

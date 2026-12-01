@@ -51,6 +51,7 @@ import pandas as pd
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "05_lighter_mm"))
 
+import book_replay as BR      # noqa: E402
 import features as F          # noqa: E402
 import regime as R            # noqa: E402
 import toxicity as TX         # noqa: E402
@@ -100,6 +101,21 @@ def load_recording_cached(raw: str, venue: str, symbol: str,
         except Exception:
             pass
     bdf, tdf = F.load_recording(raw, venue, symbol)
+    bdf.to_parquet(bpath, index=False)
+    tdf.to_parquet(tpath, index=False)
+    return bdf, tdf
+
+
+def export_frames(raw: str, venue: str, symbol: str, bpath: Path, tpath: Path,
+                  cache_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Write the frames backtest.py consumes, and return them.
+
+    backtest.py reads the touch only (b[0]/a[0] of every replayed book), so the
+    frame it needs is the same BOOK_COLUMNS table the tape is built from.  It
+    comes from the load cache, so the directory serves the backtest without a
+    second replay of the JSONL.
+    """
+    bdf, tdf = load_recording_cached(raw, venue, symbol, cache_dir)
     bdf.to_parquet(bpath, index=False)
     tdf.to_parquet(tpath, index=False)
     return bdf, tdf
@@ -251,6 +267,9 @@ def main() -> int:
     ap.add_argument("--cache", default="data/live_dataset/_cache")
     ap.add_argument("--venues", default="rh,mainnet")
     ap.add_argument("--symbols", default="", help="comma list; empty = every symbol in the telemetry")
+    ap.add_argument("--skip-frames", action="store_true",
+                    help="do not write books_/trades_ parquet; backtest.py then has "
+                         "nothing to read and falls back to the JSONL recordings")
     ap.add_argument("--skip-tape", action="store_true",
                     help="only the live decision table (no recorded tape)")
     args = ap.parse_args()
@@ -276,7 +295,17 @@ def main() -> int:
         if wanted:
             symbols = [s for s in symbols if s in wanted]
         for symbol in symbols:
-            bdf, tdf = load_recording_cached(str(raw), venue, symbol, cache_dir)
+            stem = f"{venue}_{symbol.replace('/', '-')}"
+            frames_b = out_dir / f"books_{stem}.parquet"
+            frames_t = out_dir / f"trades_{stem}.parquet"
+            if frames_b.exists():
+                # replay once: the same rows the backtest consumes feed the tables
+                bdf, tdf = F.load_recording(str(out_dir), venue, symbol)
+            elif args.skip_frames:
+                bdf, tdf = load_recording_cached(str(raw), venue, symbol, cache_dir)
+            else:
+                bdf, tdf = export_frames(str(raw), venue, symbol, frames_b,
+                                         frames_t, cache_dir)
             if bdf.empty:
                 print(f"[{venue}:{symbol}] no recording -> skip")
                 continue
