@@ -133,7 +133,8 @@ def test_written_cell_carries_what_the_live_loader_reads(tmp_path):
     args = argparse.Namespace(
         out=str(tmp_path), min_train_rows=100, min_train_pos=3, gap_min=5.0,
         purge_min=0.2, train_min=5.0, test_min=3.0, min_test_rows=30,
-        anchored=False, min_folds=2, min_pos=3, target_precision=0.45,
+        anchored=False, min_folds=2, max_folds=120, min_pos=3,
+        target_precision=0.45,
         min_recall=0.20, min_auc=0.55, max_cut=0.45)
     cell = TW.Cell("rh", "TEST", "RTH", 1, frame=df, k_bps=3.0)
     m = TW.train_cell(cell, args, list(TW.TOX.FEATURES))
