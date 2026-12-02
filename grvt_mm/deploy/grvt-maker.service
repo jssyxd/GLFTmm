@@ -1,0 +1,48 @@
+[Unit]
+Description=GRVT market maker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/grvt-maker/grvt_mm
+EnvironmentFile=/opt/grvt-maker/grvt.env
+Environment=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/root
+Environment=PYTHONPATH=/opt/grvt-maker/grvt_mm:/opt/grvt-maker/05_lighter_mm
+# Overridable from /opt/grvt-maker/grvt.env.
+Environment=GRVT_SYMBOLS=SOXL_USDT_Perp
+# A market maker runs until it is stopped, and it cancels its own orders when
+# it stops. A day per restart is enough that the restart is not the common
+# case, and the restart is safe because of the cancel on exit.
+Environment=GRVT_MINUTES=1440
+# The account is 9.98 USDT and the venue's smallest legal order is 5.25, so
+# one side at a time is all it affords. The loss budget is a switch over the
+# whole program, not a cap on one order.
+ExecStart=/root/.local/bin/uv run --quiet --python 3.11 \
+  --with-editable /opt/grvt-maker/grvt-sdk-python \
+  python run_grvt_mm.py \
+  --venue grvt \
+  --symbols ${GRVT_SYMBOLS} \
+  --matrix /opt/grvt-maker/matrix.json \
+  --params /opt/grvt-maker/05_lighter_mm/params/params_grvt.json \
+  --max-order-usd 5.5 \
+  --q-max-usd 5.5 \
+  --max-open-orders 1 \
+  --max-loss-usd 1.0 \
+  --inside-ticks 1 \
+  --minutes ${GRVT_MINUTES} \
+  --live
+
+Restart=on-failure
+RestartSec=30
+# The maker cancels its own orders on a clean exit, and the venue's own dead
+# man's switch covers the case where it does not exit cleanly.
+TimeoutStopSec=45
+MemoryMax=400M
+StandardOutput=append:/var/log/grvt-maker.log
+StandardError=append:/var/log/grvt-maker.log
+
+[Install]
+WantedBy=multi-user.target

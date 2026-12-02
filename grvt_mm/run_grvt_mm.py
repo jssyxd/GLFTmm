@@ -193,15 +193,27 @@ class GrvtMarketMaker:
             await self.cancel_all(state)
             return
 
-        verdict = self.gate.verdict(symbol, now_ms)
-        if not verdict.quote:
-            # No evidence for this market state, so nothing rests on it.
+        # Each side is gated by the model that protects it: an ask by the up
+        # model, a bid by the down model. A cell whose other direction failed
+        # does not veto a side that has its own protection.
+        allow = {
+            side: self.gate.verdict_for_side(symbol, now_ms, side)
+            for side in ("bid", "ask")
+        }
+        for side, verdict in allow.items():
+            if not verdict.quote:
+                LOG.debug("%s: the %s is not quoted (%s)", symbol, side, verdict.reason)
+
+        if not allow["bid"].quote and not allow["ask"].quote:
             state.skips += 1
             await self.cancel_all(state)
-            LOG.debug("%s: not quoting (%s)", symbol, verdict.reason)
             return
 
         bid_quote, ask_quote = self.quote_pair(state, book)
+        if not allow["bid"].quote:
+            bid_quote = None
+        if not allow["ask"].quote:
+            ask_quote = None
         if bid_quote is None and ask_quote is None:
             state.skips += 1
             await self.cancel_all(state)

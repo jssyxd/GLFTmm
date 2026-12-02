@@ -200,6 +200,72 @@ class MatrixGate:
             horizons=horizons,
         )
 
+    def verdict_for_side(self, symbol: str, ts_ms: int, side: str) -> Verdict:
+        """Whether one side of a quote may be rested.
+
+        The two direction models protect different sides, and that mapping is
+        the reason a one-sided quote can be sound when the cell as a whole is
+        not:
+
+        * resting an **ask** loses when the price rises through it, so the
+          model that protects it is the up model.
+        * resting a **bid** loses when the price falls through it, so the
+          model that protects it is the down model.
+
+        A cell needs both because a two-sided quote needs both. A maker that
+        rests only one side needs only the model that protects that side, and
+        refusing it both sides because the other model failed throws away a
+        real edge.
+        """
+        if side not in ("bid", "ask"):
+            raise ValueError(f"side must be 'bid' or 'ask', not {side!r}")
+
+        state = self.market_state(ts_ms, symbol)
+        target = "y_up" if side == "ask" else "y_down"
+
+        if symbol not in self.symbols:
+            return Verdict(False, state, f"{symbol} is not in the matrix at all")
+
+        cells = self.symbols[symbol].cells_for(DIRECTION, state)
+        if not cells:
+            return Verdict(
+                False,
+                state,
+                f"{symbol} has no direction cell for {state}: no evidence to quote on",
+            )
+
+        cell = min(cells, key=lambda c: c.horizon_s)
+        if not cell.trained:
+            return Verdict(
+                False,
+                state,
+                f"{symbol} {state} was not trained: {cell.metrics.get('skipped') or 'gates not met'}",
+                horizons=tuple(sorted(c.horizon_s for c in cells)),
+            )
+
+        model = (cell.metrics.get("models") or {}).get(target) or {}
+        if not model.get("usable"):
+            at = model.get("at_threshold") or {}
+            return Verdict(
+                False,
+                state,
+                f"the {target} model that protects the {side} does not clear its gate "
+                f"(precision {at.get('precision', 0):.3f} at a {model.get('cut_rate', 0):.3f} cut rate)",
+                k_bps=cell.k_bps,
+                trained=True,
+            )
+
+        return Verdict(
+            True,
+            state,
+            f"the {target} model protects the {side} for {symbol} in {state}",
+            threshold=model.get("threshold"),
+            k_bps=cell.k_bps,
+            trained=True,
+            usable=True,
+            horizons=tuple(sorted(c.horizon_s for c in cells)),
+        )
+
     def toxicity_verdict(self, symbol: str, ts_ms: int, horizon_s: int) -> Verdict:
         """Whether the toxicity gate for a symbol and state may be relied on."""
         state = self.market_state(ts_ms, symbol)

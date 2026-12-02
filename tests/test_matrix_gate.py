@@ -263,5 +263,66 @@ def test_the_summary_counts_cells_trained_and_usable(tmp_path):
     assert summary["by_state"]["OVERNIGHT"] == {"cells": 1, "trained": 0, "usable": 0}
 
 
+def _two_sided_cell(up_ok: bool, down_ok: bool, state: str = "RTH") -> dict:
+    return {
+        "kind": DIRECTION,
+        "state": state,
+        "horizon_s": 5,
+        "trained": True,
+        "usable": up_ok and down_ok,
+        "k_bps": 3.0,
+        "metrics": {
+            "models": {
+                "y_up": {"usable": up_ok, "threshold": 0.9,
+                         "cut_rate": 0.1, "at_threshold": {"precision": 0.45 if up_ok else 0.2}},
+                "y_down": {"usable": down_ok, "threshold": 0.9,
+                           "cut_rate": 0.1, "at_threshold": {"precision": 0.45 if down_ok else 0.2}},
+            }
+        },
+    }
+
+
+def test_the_ask_is_protected_by_the_up_model(tmp_path):
+    """An ask loses when the price rises, so the up model is what guards it."""
+    gate = MatrixGate.load(
+        _write(tmp_path, _index({"AAPL_USDT_Perp": [_two_sided_cell(up_ok=True, down_ok=False)]}))
+    )
+
+    ask = gate.verdict_for_side("AAPL_USDT_Perp", RTH_MS, "ask")
+    bid = gate.verdict_for_side("AAPL_USDT_Perp", RTH_MS, "bid")
+
+    assert ask.quote
+    assert not bid.quote
+
+
+def test_the_bid_is_protected_by_the_down_model(tmp_path):
+    """A bid loses when the price falls, so the down model is what guards it."""
+    gate = MatrixGate.load(
+        _write(tmp_path, _index({"AAPL_USDT_Perp": [_two_sided_cell(up_ok=False, down_ok=True)]}))
+    )
+
+    bid = gate.verdict_for_side("AAPL_USDT_Perp", RTH_MS, "bid")
+    ask = gate.verdict_for_side("AAPL_USDT_Perp", RTH_MS, "ask")
+
+    assert bid.quote
+    assert not ask.quote
+
+
+def test_a_one_sided_cell_still_refuses_the_two_sided_verdict(tmp_path):
+    """The two-sided rule is unchanged: it needs both models."""
+    gate = MatrixGate.load(
+        _write(tmp_path, _index({"AAPL_USDT_Perp": [_two_sided_cell(up_ok=True, down_ok=False)]}))
+    )
+
+    assert not gate.verdict("AAPL_USDT_Perp", RTH_MS).quote
+
+
+def test_an_unknown_side_is_rejected(tmp_path):
+    gate = MatrixGate.load(_write(tmp_path, _index({"AAPL_USDT_Perp": [_two_sided_cell(True, True)]})))
+
+    with pytest.raises(ValueError):
+        gate.verdict_for_side("AAPL_USDT_Perp", RTH_MS, "both")
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

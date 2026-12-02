@@ -282,3 +282,43 @@ Everything else is either negative on the markout or negative on the venue
 gates. The strongest cell that is usable today is KSTR in OVERNIGHT, and its
 net expectancy with a taker unwind is -1.00 bps. Quote it only if both sides
 fill, which the maker cannot promise.
+
+## The deployed plan: SOXL, ask side, RTH
+
+The models deliver one direction per state and almost never both. Requiring
+both therefore refuses every symbol, which is what the matrix has been doing
+all along. That requirement is right for a two-sided quote and wrong for a
+one-sided one, because the two models protect different sides:
+
+* resting an **ask** loses when the price rises through it, so the up model is
+  what guards it;
+* resting a **bid** loses when the price falls through it, so the down model is
+  what guards it.
+
+`verdict_for_side` implements that, and the maker now gates each side by its
+own protecting model.
+
+**SOXL in RTH, ask side only.** Its up model clears the bar at 0.450 precision
+on a 16.3% cut rate, and SOXL is the symbol with the best venue economics
+among those that can be trained at all: 7.25 bps spread, $742,741 top-five
+depth, 1,887 prints, and it passes the venue gates on watch. Its down model
+does not clear the bar at 0.346, so the bid is not rested.
+
+Verified at an RTH timestamp:
+
+```
+bid: quote=False  the y_down model that protects the bid does not clear its gate
+ask: quote=True   the y_up model protects the ask for SOXL_USDT_Perp in RTH
+```
+
+Deployed as `grvt-maker.service` on vps-evoxt: active, dead man's switch
+armed, 5.5 USDT per order, 1.0 USDT kill switch, cancels on exit.
+
+**The expectancy, stated honestly.** A one-sided ask quote is short SOXL. It
+earns the half-spread plus the 1 bps rebate when the price does not rise
+through it, and loses the adverse move when it does. The up model is the
+protection against that, at 16.3% of the time being gated out. That is a real
+edge of 45% precision against a base rate of about 25%, and it is not the same
+as a demonstrated positive expectancy: no symbol in this recording showed a
+markout that beats the 4.5 bps taker fee, so this position is only profitable
+while it is closed by the market rather than by crossing.
