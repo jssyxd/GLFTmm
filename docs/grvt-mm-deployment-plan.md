@@ -163,3 +163,39 @@ file, which the repo's own deploy README warns against.
 Before the program trades, the VPS tree needs to become reproducible from the
 repository. Otherwise the next drift is invisible, and this time it is
 trading real money.
+
+## The screening, over all 109 recorded symbols
+
+`grvt_mm/screen_recording.py` grades the recorded tape rather than a live
+snapshot, and reuses the repo's own verdict rule from
+`05_lighter_mm/screen.py`. Run over the whole recording on 2026-12-02, at a
+5.5 USDT per-order cap, which is what a 9.98 USDT account affords:
+
+| symbol | spread | top-5 depth | prints/day | spread pool |
+|---|---:|---:|---:|---:|
+| PAYP | 37.00 bps | $11,920 | 869 | $1,593/day |
+| EWJ | 6.63 | $5,490 | 803 | $279 |
+| CL | 7.16 | $617,257 | 530 | $249 |
+| NATGAS | 8.66 | $196,681 | 520 | $194 |
+| SOXL | 7.25 | $742,741 | 686 | $139 |
+| GS | 9.70 | $3,298 | 541 | $118 |
+
+One symbol passes every gate: **PAYP**. Five are on watch. The other 103 are
+rejected, and the reason is almost always the same: the spread is too thin to
+pay for the latency.
+
+The widest spreads in the universe, which is what a maker earns: PAYP 37 bps,
+LGELECTRONICS 20.3, IREN 19.9, KODEX200 19.5, FLNC 18.8, QNTX 17.2, SMCI 16.4,
+SAMSUNGEM 16.2. Several of those are rejected only on prints per day, which is
+the gate a wider recording window would move.
+
+**NVDA is the worst symbol in the universe for a maker.** Its quoted spread is
+0.67 bps and its spread pool is 23 USDT a day. A maker earns half the spread,
+so about 0.33 bps per side, against a 4.5 bps taker fee. It has the deepest
+book of any symbol measured ($182,105 at the top five) and nothing to earn from
+it. That is why making NVDA makes no sense, quite apart from the model.
+
+No symbol has both a passing venue gate and a usable model today. PAYP passes
+the venue and its cells do not exist; USAR, KSTR and AVGO have usable cells and
+fail the venue. The 109-symbol matrix being trained on Kaggle is the thing that
+can change the second half of that sentence.
