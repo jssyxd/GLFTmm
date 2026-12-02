@@ -226,3 +226,59 @@ sharply, of RTH, which the recording barely covers.
 So the ordering is: record the session, train the cell, then quote. A maker
 running on a thin recording will spend most of its time correctly refusing,
 which is the honest behaviour but is not a business.
+
+## The expectancy, measured on the tape
+
+The venue gates say which symbols have enough spread and flow. They do not say
+whether a passive fill actually earns anything, because the spread a maker
+quotes is not the spread it keeps: the price moves away as soon as the order
+fills, and the difference is the whole business.
+
+`grvt_mm/markout.py` measures it directly. It walks the recording, rebuilds
+the book from the delta frames (one snapshot per subscription and thousands of
+deltas, so reading only the snapshots leaves a handful of points a day and is
+too coarse to resolve anything), and for every print assumes a resting order
+at the touch was filled. It then measures the mid against the fill at 1, 5, 15
+and 60 seconds.
+
+The statistic is the **median**, not the mean. The mean is not the measure: a
+handful of prints land far from the mid where the book is thin, and they drag
+the mean several basis points away from what a maker experiences. NVDA's mean
+markout came out at +3.83 bps and its median at +0.33, and only the median is
+believable.
+
+Net expectancy is one maker fill and one taker unwind at 15 seconds, with the
+venue's 1 bps maker rebate and 4.5 bps taker fee.
+
+| symbol | prints | 1s | 5s | 15s | 60s | net |
+|---|---:|---:|---:|---:|---:|---:|
+| SOXL | 1,887 | 2.53 | 3.92 | 7.68 | 15.58 | **+4.18** |
+| PAYP | 2,539 | 3.69 | 3.69 | 3.69 | 3.68 | **+0.19** |
+| XPT | 1,467 | 1.50 | 2.21 | 3.45 | 5.94 | -0.05 |
+| NBIS | 1,006 | 1.07 | 1.63 | 3.23 | 3.25 | -0.27 |
+| CL | 1,477 | 2.38 | 2.38 | 2.96 | 4.21 | -0.54 |
+| KSTR | 1,290 | 2.50 | 2.50 | 2.50 | 2.51 | -1.00 |
+
+Two symbols are positive and only one is clearly so. **SOXL's markout grows
+with the horizon**, 2.53 at a second and 15.58 at a minute, which is the
+opposite of the usual adverse selection and is worth treating with suspicion
+until it is seen live.
+
+The important structural point: on every other symbol the taker unwind costs
+more than the markout, so a maker that crosses to get flat loses. A maker here
+only wins when both sides fill passively. That is a design constraint, not a
+tuning: never unwind with a taker.
+
+### The plan
+
+**SOXL.** It has the best measured expectancy in the universe, 1,887 prints of
+flow and $742,741 of top-five depth. It has no usable matrix cell yet, so the
+gate refuses it today. The shortlist sweep is training it.
+
+**PAYP** is the fallback: the only symbol that passes every venue gate, with a
+small but positive net expectancy, and no usable cell either.
+
+Everything else is either negative on the markout or negative on the venue
+gates. The strongest cell that is usable today is KSTR in OVERNIGHT, and its
+net expectancy with a taker unwind is -1.00 bps. Quote it only if both sides
+fill, which the maker cannot promise.
