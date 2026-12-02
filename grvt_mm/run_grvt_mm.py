@@ -400,18 +400,25 @@ async def run(args: argparse.Namespace) -> int:
     )
 
     deadline = time.time() + args.minutes * 60
+
+    async def quote_symbol(symbol: str) -> None:
+        """Streams one symbol until the deadline.
+
+        Every symbol runs concurrently. A loop that awaited one symbol's book
+        until the deadline would only ever quote the first one in the list,
+        which is what a roster is for avoiding.
+        """
+        state = maker.states[symbol]
+        try:
+            async for book in client.book_stream(symbol, rate_ms=100):
+                if time.time() >= deadline:
+                    break
+                await maker.on_book(state, book)
+        except Exception as exc:  # noqa: BLE001
+            LOG.error("%s: the book stream failed: %s", symbol, exc)
+
     try:
-        for symbol in selected:
-            state = maker.states[symbol]
-            try:
-                async for book in client.book_stream(symbol, rate_ms=100):
-                    await maker.on_book(state, book)
-                    if time.time() >= deadline:
-                        break
-            except Exception as exc:  # noqa: BLE001
-                LOG.error("%s: the book stream failed: %s", symbol, exc)
-            if time.time() >= deadline:
-                break
+        await asyncio.gather(*(quote_symbol(s) for s in selected))
     finally:
         await maker.cancel_everything()
         await client.close()
