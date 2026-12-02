@@ -337,6 +337,29 @@ class GrvtLive:
                 orders.append(parsed)
         return orders
 
+    async def positions(self) -> dict[str, tuple[Decimal, Decimal]]:
+        """The venue's net position per instrument, as (notional, unrealised).
+
+        The maker's own inventory has to be the venue's, not what the process
+        thinks it sent: a fill arrives asynchronously, and a maker that
+        decides on a stale zero will keep selling into the same bound. The
+        unrealised profit travels with it so the loss budget can be checked
+        against what the venue says the position is worth now.
+        """
+        response = await self._client.positions(sub_account_id=self.sub_account_id)
+        out: dict[str, tuple[Decimal, Decimal]] = {}
+        for position in response.result or []:
+            instrument = str(getattr(position, "instrument", ""))
+            if not instrument:
+                continue
+            try:
+                notional = Decimal(str(getattr(position, "notional", None) or 0))
+                unrealised = Decimal(str(getattr(position, "unrealized_pnl", None) or 0))
+            except Exception:  # noqa: BLE001
+                notional, unrealised = Decimal(0), Decimal(0)
+            out[instrument] = (notional, unrealised)
+        return out
+
     async def find_order(self, client_order_id: int) -> VenueOrder | None:
         """The open order with this client order id.
 

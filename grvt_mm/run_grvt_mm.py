@@ -82,6 +82,7 @@ class GrvtMarketMaker:
         self.max_open_orders = max_open_orders
         self.max_loss_usd = max_loss_usd
         self.inside_ticks = inside_ticks
+        self._last_inventory_ms = 0
         self.states: dict[str, SymbolState] = {
             symbol: SymbolState(symbol=symbol, params=params[symbol])
             for symbol in params
@@ -182,10 +183,45 @@ class GrvtMarketMaker:
 
     # ------------------------------------------------------------------- quoting
 
+    async def refresh_inventory(self) -> None:
+        """Reads the venue's net position into the maker's state.
+
+        A maker that decides on its own accounting will drift: a fill arrives
+        asynchronously, and an unfilled or partially filled order is not the
+        position. The venue knows, so the venue is asked.
+        """
+        try:
+            positions = await self.client.positions()
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("the positions could not be read: %s", exc)
+            return
+        for symbol, state in self.states.items():
+            notional, unrealised = positions.get(symbol, (0, 0))
+            state.inventory_usd = float(notional)
+            state.filled_usd = float(unrealised)
+
+        # The loss budget is checked against the venue's own unrealised figure
+        # rather than the program's accounting, because the program's
+        # accounting is wrong the moment a fill arrives.
+        if abs(self.total_unrealised()) >= self.max_loss_usd:
+            LOG.error(
+                "the loss budget of %.2f USDT is spent (unrealised %.2f); flattening and stopping",
+                self.max_loss_usd,
+                self.total_unrealised(),
+            )
+            await self.cancel_everything()
+            raise SystemExit(0)
+
     async def on_book(self, state: SymbolState, book: Book) -> None:
         """Decides and places for one book update."""
         now_ms = int(time.time() * 1000)
         symbol = state.symbol
+
+        # At most every five seconds, because the venue is a network call and
+        # the book updates many times a second.
+        if now_ms - self._last_inventory_ms >= 5000:
+            self._last_inventory_ms = now_ms
+            await self.refresh_inventory()
 
         if abs(state.filled_usd) >= self.max_loss_usd:
             # The kill switch: the loss budget is spent, so nothing new is sent.
@@ -273,6 +309,9 @@ class GrvtMarketMaker:
                 await self.client.cancel(order.order_id)
             except Exception as exc:  # noqa: BLE001
                 LOG.error("%s: the %s order was not cancelled: %s", state.symbol, side, exc)
+
+    def total_unrealised(self) -> float:
+        return sum(state.filled_usd for state in self.states.values())
 
     def open_order_count(self) -> int:
         return sum(len(state.resting) for state in self.states.values())
