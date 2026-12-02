@@ -199,3 +199,30 @@ No symbol has both a passing venue gate and a usable model today. PAYP passes
 the venue and its cells do not exist; USAR, KSTR and AVGO have usable cells and
 fail the venue. The 109-symbol matrix being trained on Kaggle is the thing that
 can change the second half of that sentence.
+
+## The maker on vps-evoxt, and the session gap it exposed
+
+The maker runs on vps-evoxt against the live venue, in dry-run mode, and it
+reads the matrix and streams the book. It refuses, and the reason is the one
+that matters operationally:
+
+```
+AVGO_USDT_Perp: not quoting (AVGO_USDT_Perp has no direction cell for POST:
+the recording had no data in that state, so there is no evidence to quote on)
+```
+
+The venue clock was 19:10 ET, which is POST. The recording window,
+2026-11-29 17:00 UTC to 2026-12-01 05:00 UTC, is almost entirely a weekend, so
+it covers WEEKEND, the Sunday overnight and Monday's pre-market, and no POST
+session at all. There is therefore no POST cell for any symbol, and the maker
+correctly will not quote in POST.
+
+This is the gate doing its job rather than a defect, and it sets the real
+condition for trading: **the maker can only quote in a market state the
+recording has covered.** Until the recorder has captured a POST session, POST
+is not tradeable, whatever the venue economics say. The same is true, more
+sharply, of RTH, which the recording barely covers.
+
+So the ordering is: record the session, train the cell, then quote. A maker
+running on a thin recording will spend most of its time correctly refusing,
+which is the honest behaviour but is not a business.
