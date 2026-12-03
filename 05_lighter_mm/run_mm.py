@@ -138,6 +138,11 @@ class SymbolState:
         self.tox_by_state: dict[str, tuple] = {}
         self.tox_until_ms = 0
         self.tox_blocked_ms = 0
+        # sessions the operator has taken this symbol out of (e.g. PRE/POST on a
+        # symbol whose per-session record is bad); quoting stops, inventory is
+        # flattened once per transition
+        self.no_quote_sessions: set[str] = set()
+        self.session_state: str = ""
         self.created_ms = int(time.time() * 1000)
         self.tox_events = []
         self.equity = None
@@ -167,9 +172,7 @@ class SymbolState:
                     continue
                 if not meta.get("usable"):
                     continue
-                if not ((meta.get("lift") or 0) >= 3
-                        and (meta.get("auc_ws") or 0) >= 0.65
-                        and (meta.get("positives") or 0) >= 20):
+                if not gate_accepts(meta, getattr(self, "tox_allow_unusable", False)):
                     continue
                 if best is None or (meta.get("auc_ws") or 0) > best[0]["auc_ws"]:
                     best = (meta, cpath)
@@ -207,8 +210,7 @@ class SymbolState:
                 meta = json.load(open(tpath, encoding="utf-8")).get("meta", {})
             except Exception:
                 continue
-            ok = (meta.get("lift") or 0) >= 3 and (meta.get("auc_ws") or 0) >= 0.65 \
-                 and (meta.get("positives") or 0) >= 20
+            ok = gate_accepts(meta, getattr(self, "tox_allow_unusable", False))
             if ok and (best is None or (meta.get("auc_ws") or 0) > best[0]["auc_ws"]):
                 best = (meta, tpath)
         if best:
@@ -335,6 +337,62 @@ class SymbolState:
         if ref is None:
             ref = self.mid_hist[0][1]
         return (self.last_mid / ref - 1.0) * 1e4 if ref else 0.0
+
+
+GATE_MIN_POSITIVES = 30
+
+
+def gate_accepts(meta: dict, allow_unusable: bool = False) -> bool:
+    """Whether a toxicity model may be wired into the live gate.
+
+    Deny by default: the trainer writes `usable` from a verdict that still sees
+    the test set (threshold picked on it, early stopping on it), so a model that
+    does not even claim `usable` must never reach real money.  A leakage-free
+    walk-forward then supplies the numbers this checks.
+    """
+    if not allow_unusable and meta.get("usable") is not True:
+        return False
+    return ((meta.get("lift") or 0) >= 3.0
+            and (meta.get("auc_ws") or 0) >= 0.65
+            and (meta.get("positives") or 0) >= GATE_MIN_POSITIVES)
+
+
+def session_block_reason(sess, no_quote_sessions) -> str | None:
+    """Why quoting must stop in this session, or None to keep quoting.
+
+    Two independent reasons: the venue clock (`sess.allow`, e.g. an equity
+    perp outside its trading window) and an operator decision recorded per
+    symbol (a session whose live record is bad).
+    """
+    if not sess.allow:
+        return f"session_{sess.name}"
+    if sess.name in (no_quote_sessions or ()):
+        return f"session_denied_{sess.name}"
+    return None
+
+
+def parse_no_quote_sessions(spec: str) -> dict[str, set[str]]:
+    """`CRWV:PRE,CRWV:POST,INTC:PRE` -> {"CRWV": {"PRE","POST"}, "INTC": {"PRE"}}."""
+    out: dict[str, set[str]] = {}
+    for item in (spec or "").split(","):
+        item = item.strip()
+        if not item or ":" not in item:
+            continue
+        sym, sess = item.split(":", 1)
+        out.setdefault(sym.strip(), set()).add(sess.strip().upper())
+    return out
+
+
+def parse_account_index(raw: str | None) -> int | None:
+    """The account index from the environment, or None when it is not set.
+
+    `int(os.environ.get(...) or 0)` turns a missing variable into 0, and 0 is a
+    valid account index, so the `if account_index` that gated the account loop
+    silently disabled polling for any account 0.  Absent means None here.
+    """
+    if raw is None or not str(raw).strip():
+        return None
+    return int(str(raw).strip())
 
 
 def order_adds_inventory(side: str, inv: float) -> bool:
@@ -520,11 +578,16 @@ class MarketMaker:
             st.stats["vpin_cuts"] += 1
             return
 
-        # 4. session gate
+        # 4. session gate (venue-closed session, or one the operator has removed)
         sess = R.session_of(now_ms, p.symbol)
-        if not sess.allow:
-            await self.flatten(st, f"session_{sess.name}")
+        why = session_block_reason(sess, st.no_quote_sessions)
+        if why:
+            if st.session_state != why:
+                st.session_state = why
+                await self.flatten(st, why)
+            st.stats[f"skip_session_{sess.name}"] += 1
             return
+        st.session_state = sess.name
 
         # 4b. toxicity gate (H=1 s model, triggered by prints)
         st.stats["steps"] += 1
@@ -814,6 +877,12 @@ def main() -> int:
                     help="override per-market order size in USD (0 = params.json)")
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--tox-models", default="", help="override the toxicity model dir")
+    ap.add_argument("--tox-allow-unusable", action="store_true",
+                    help="load a gate model even when its meta says usable=false "
+                         "(experiments only; production is deny-by-default)")
+    ap.add_argument("--no-quote-sessions", default="",
+                    help="SYMBOL:SESSION pairs to take out of quoting, e.g. "
+                         "CRWV:PRE,CRWV:POST,INTC:PRE,INTC:POST")
     ap.add_argument("--warmup", default="", help="dir with recorded merged books/prints to seed buffers")
     ap.add_argument("--max-open-orders", type=int, default=0,
                     help="cap resting orders per symbol (1 = single order in flight)")
@@ -873,6 +942,7 @@ def main() -> int:
     cfg = P.load(a.params) if os.path.exists(a.params) else {}
     rest = Rest(a.venue)
     reg = load_registry(a.venue, rest)
+    no_quote = parse_no_quote_sessions(a.no_quote_sessions)
 
     if a.symbols == "ALL_TRADEABLE":
         syms = [k.split(":", 1)[1] for k, v in cfg.items()
@@ -912,8 +982,12 @@ def main() -> int:
             log.error("%s: %s", s, problem)
             sizing_problems.append(f"{s}: {problem}")
         st = SymbolState(p, p.max_order_usd, dry=not a.live, vpin_bucket_usd=bucket)
+        st.no_quote_sessions = no_quote.get(s, set())
+        if st.no_quote_sessions:
+            log.warning("%s: quoting disabled in %s", s, sorted(st.no_quote_sessions))
         st.tox_dir_override = a.tox_models or None
         st.no_tox = a.no_tox
+        st.tox_allow_unusable = a.tox_allow_unusable
         st.load_models(a.artifacts)
         log.info("%s: vpin bucket $%.0f (24h ntl $%.0f)", s, bucket, reg[s].daily_ntl)
         states[s] = st
@@ -944,7 +1018,11 @@ def main() -> int:
         if d:
             os.makedirs(d, exist_ok=True)
 
-    account_index = int(os.environ.get("LIGHTER_ACCOUNT_INDEX", "0") or 0)
+    account_index = parse_account_index(os.environ.get("LIGHTER_ACCOUNT_INDEX"))
+    if a.live and account_index is None:
+        log.error("LIGHTER_ACCOUNT_INDEX is not set: live needs it to poll inventory; "
+                  "refusing to run blind")
+        return 2
     rest_base = VENUES[a.venue]["rest"]
 
     auth_holder = {"token": None, "minted": 0.0}
@@ -1082,7 +1160,7 @@ def main() -> int:
         if a.live and a.auth_poll:
             _mint_auth()
         acct = (asyncio.create_task(account_loop())
-                if a.live and account_index else None)
+                if a.live and account_index is not None else None)
         while not task.done() and not mm.killed:
             await asyncio.sleep(15)
             for s, st in states.items():

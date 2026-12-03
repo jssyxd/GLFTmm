@@ -24,6 +24,10 @@ Q_MAX_USD="${Q_MAX_USD:-10.5}"
 MAX_LOSS_USD="${MAX_LOSS_USD:-4}"
 REQUOTE_MS="${REQUOTE_MS:-2500}"
 TOX="${TOX:-/opt/lighter-mm/artifacts/toxicity_models}"
+# Sessions an operator has taken out of quoting.  CRWV and INTC lost money in
+# PRE/POST on the 2026-11-29..12-03 record (CRWV PRE win 35.6%, INTC POST 25%);
+# the gate needs real-price evidence before either comes back.
+NO_QUOTE_SESSIONS="${NO_QUOTE_SESSIONS:-CRWV:PRE,CRWV:POST,INTC:PRE,INTC:POST}"
 WARMUP="${WARMUP:-/opt/lighter-mm/warmup}"
 RAW="${RAW:-/opt/lighter-mm/data/raw}"
 TELEMETRY="${TELEMETRY:-/opt/lighter-mm/data/telemetry}"
@@ -51,7 +55,7 @@ for leg in "${LEGS[@]}"; do
       --simple-requote --requote-min-ms "$REQUOTE_MS" \
       --tox-gate-ms 1500 --tox-models "$TOX" --warmup "$WARMUP" \
       --tox-log "$TELEMETRY/tox" --order-log "$TELEMETRY/orders" --fill-log "$TELEMETRY/fills" \
-      --fills-from-venue --auth-poll \
+      --fills-from-venue --auth-poll --no-quote-sessions "$NO_QUOTE_SESSIONS" \
       $flags >> "$log" 2>&1
   # hard flat: cancel-all + reduce-only IOC, whatever the exit reason
   "$UV" run --quiet --with lighter-sdk python 05_lighter_mm/flat.py "$venue" "$sym" >> "$log" 2>&1
