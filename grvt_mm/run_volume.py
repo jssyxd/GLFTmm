@@ -209,6 +209,12 @@ class VolumeMaker:
 
         inventory = self.inventory.get(symbol, 0.0)
 
+        # Inside the spread only when the spread is wide enough to leave room
+        # for both sides: one tick inside from both sides meets in the middle
+        # on a two-tick spread and crosses.
+        spread_ticks = int((ask - bid) / tick) if tick > ZERO else 0
+        effective_inside = min(self.inside_ticks, max(0, (spread_ticks - 1) // 2))
+
         for side in ("buy", "sell"):
             gate_side = "bid" if side == "buy" else "ask"
             mult = self.gate.width_signal(symbol, now_ms, gate_side)
@@ -218,9 +224,12 @@ class VolumeMaker:
                     await self._reconcile(symbol, side, index, ZERO, ZERO, now_ms, tick)
                 continue
 
-            behind = max(0.0, (mult - 1.0) * self.widen_ticks) + vol_ticks
+            # Whole ticks: a continuous distance dithers with every book
+            # update, and an order cancelled every few hundred milliseconds
+            # never reaches the front of the queue to be filled.
+            behind = float(int(max(0.0, (mult - 1.0) * self.widen_ticks) + vol_ticks))
             for index in range(self.levels):
-                distance = self.inside_ticks - behind - index * self.step_ticks
+                distance = effective_inside - behind - index * self.step_ticks
 
                 if side == "buy":
                     price = (bid + tick * Decimal(str(distance))).quantize(
