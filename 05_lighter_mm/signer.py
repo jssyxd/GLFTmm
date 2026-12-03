@@ -131,13 +131,22 @@ class LighterSdkSigner(Signer):
         size_i = int(round(order.size * 10 ** sdec))
         # maker-only: post_only / time_in_force must be set by the SDK call; the
         # exact kwargs differ per version, so try the documented set and report.
+        # `meta["tif"]` is the venue's own enum value, and Lighter's
+        # IMMEDIATE_OR_CANCEL is 0 -- so `meta.get("tif") or POST_ONLY` silently
+        # turned every IOC (every close, every flatten) into a POST_ONLY order,
+        # which is a maker order and therefore subject to the venue's minimum
+        # notional: a $7.33 dust close was rejected with 21706 and the position
+        # stayed on the book.  Test for None, not truthiness.
+        explicit_tif = order.meta.get("tif")
+        tif = explicit_tif if explicit_tif is not None else getattr(
+            self.client, "ORDER_TIME_IN_FORCE_POST_ONLY", 2)
         attempts = [
             dict(market_index=order.market_id, client_order_index=order.client_id,
                  base_amount=size_i, price=price_i, is_ask=is_ask,
                  order_type=getattr(self.client, "ORDER_TYPE_LIMIT", 0),
-                 time_in_force=order.meta.get("tif") or getattr(self.client, "ORDER_TIME_IN_FORCE_POST_ONLY", 1),
+                 time_in_force=tif,
                  reduce_only=bool(order.meta.get("reduce_only")), trigger_price=0,
-                 order_expiry=(0 if order.meta.get("tif") else -1)),
+                 order_expiry=(0 if explicit_tif is not None else -1)),
             dict(market_index=order.market_id, client_order_index=order.client_id,
                  base_amount=int(order.size * 10 ** 6), price=int(order.price * 10 ** 4),
                  is_ask=is_ask, order_type=0, time_in_force=1, reduce_only=False),
