@@ -89,6 +89,11 @@ class VolumeMaker:
         inv_refresh_s: float = 2.0,
         fill_refresh_s: float = 10.0,
         max_ops_per_s: float = 10.0,
+        drift_kill_bps: float = 8.0,
+        freeze_s: float = 60.0,
+        tox_gate_bps: float = 15.0,
+        tox_gate_ms: int = 3000,
+        stale_ms: int = 2000,
     ) -> None:
         self.gate = gate
         self.client = client
@@ -113,6 +118,15 @@ class VolumeMaker:
         self._burst = max_ops_per_s
         self._last_token = time.monotonic()
         self._rate_limited = 0
+        self.drift_kill_bps = drift_kill_bps
+        self.freeze_ms = int(freeze_s * 1000)
+        self.tox_gate_bps = tox_gate_bps
+        self.tox_gate_ms = tox_gate_ms
+        self.stale_ms = stale_ms
+        self.frozen_until: dict[str, int] = {symbol: 0 for symbol in symbols}
+        self._last_book_ms: dict[str, int] = {symbol: 0 for symbol in symbols}
+        self.kills = 0
+        self.tox_blocks = 0
 
         self.orders: dict[tuple[str, str, int], LevelOrder] = {}
         self._last_ms: dict[tuple[str, str, int], int] = {}
@@ -195,6 +209,35 @@ class VolumeMaker:
 
         mid = (bid + ask) / 2
         self._remember_mid(symbol, now_ms, mid)
+        self._last_book_ms[symbol] = now_ms
+
+        frozen = self.frozen_until.get(symbol, 0)
+        if now_ms < frozen:
+            await self._cancel_symbol(symbol)
+            return
+
+        # The impulse kill: a mid that moves this far in one second will run
+        # past a resting quote before it can be cancelled, so the levels come
+        # down and the symbol is left alone for a while.
+        drift_1s = self._drift_bps(symbol, now_ms, 1000)
+        if abs(drift_1s) >= self.drift_kill_bps:
+            self.kills += 1
+            self.frozen_until[symbol] = now_ms + self.freeze_ms
+            LOG.warning(
+                "%s: impulse kill, the mid moved %.1f bps in 1s; frozen for %.0fs",
+                symbol, drift_1s, self.freeze_ms / 1000,
+            )
+            await self._cancel_symbol(symbol)
+            return
+
+        # The toxicity gate: a slower but still one-way move means the fills
+        # are being selected against, so quoting pauses briefly.
+        drift_3s = self._drift_bps(symbol, now_ms, 3000)
+        if abs(drift_3s) >= self.tox_gate_bps:
+            self.tox_blocks += 1
+            self.frozen_until[symbol] = now_ms + self.tox_gate_ms
+            await self._cancel_symbol(symbol)
+            return
 
         instrument = self.instruments[symbol]
         tick = instrument.tick_size
@@ -356,6 +399,25 @@ class VolumeMaker:
         while mids and now_ms - mids[0][0] > 15000:
             mids.popleft()
 
+    def _drift_bps(self, symbol: str, now_ms: int, window_ms: int) -> float:
+        """How far the mid moved over the last `window_ms`, in basis points."""
+        mids = self._mids[symbol]
+        if len(mids) < 2:
+            return 0.0
+        reference = None
+        for ts, mid in mids:
+            if ts <= now_ms - window_ms:
+                reference = mid
+        if reference is None or reference <= ZERO:
+            return 0.0
+        return float((mids[-1][1] - reference) / reference * 10000)
+
+    async def _cancel_symbol(self, symbol: str) -> None:
+        """Takes every level of one symbol down."""
+        for (sym, side, index), order in list(self.orders.items()):
+            if sym == symbol:
+                await self._cancel((sym, side, index), order)
+
     def _sigma_bps(self, symbol: str) -> float:
         """Realised volatility of the mid over the last fifteen seconds."""
         mids = self._mids[symbol]
@@ -384,6 +446,13 @@ class VolumeMaker:
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("the position poll failed: %s", exc)
                 continue
+            wall = int(time.time() * 1000)
+            for symbol in self.symbols:
+                last = self._last_book_ms.get(symbol, 0)
+                if last and wall - last > self.stale_ms:
+                    # A book that stopped updating is a book the quotes are
+                    # priced against blind, so they come down.
+                    await self._cancel_symbol(symbol)
             total = 0.0
             for symbol in self.symbols:
                 notional, unrealised = positions.get(symbol, (ZERO, ZERO))
@@ -435,7 +504,7 @@ class VolumeMaker:
             f"rate={rate:.0f} USDT/h fee={self.fee:.5f} realised={(-self.fee):.5f} "
             f"unrealised={unreal:+.4f} resting={len(self.orders)} "
             f"placed={self.placed} cancelled={self.cancelled} refused={self.refused} "
-            f"rate_limited={self._rate_limited}"
+            f"rate_limited={self._rate_limited} kills={self.kills} tox={self.tox_blocks}"
         )
 
 
@@ -509,6 +578,11 @@ async def run(args: argparse.Namespace) -> None:
         inv_refresh_s=args.inv_refresh_s,
         fill_refresh_s=args.fill_refresh_s,
         max_ops_per_s=args.max_ops_per_s,
+        drift_kill_bps=args.drift_kill_bps,
+        freeze_s=args.freeze_s,
+        tox_gate_bps=args.tox_gate_bps,
+        tox_gate_ms=args.tox_gate_ms,
+        stale_ms=args.stale_ms,
     )
 
     await maker.start()
@@ -567,6 +641,11 @@ def parse() -> argparse.Namespace:
     p.add_argument("--inv-refresh-s", type=float, default=2.0)
     p.add_argument("--fill-refresh-s", type=float, default=10.0)
     p.add_argument("--max-ops-per-s", type=float, default=10.0)
+    p.add_argument("--drift-kill-bps", type=float, default=8.0)
+    p.add_argument("--freeze-s", type=float, default=60.0)
+    p.add_argument("--tox-gate-bps", type=float, default=15.0)
+    p.add_argument("--tox-gate-ms", type=int, default=3000)
+    p.add_argument("--stale-ms", type=int, default=2000)
     p.add_argument("--leverage", type=int, default=3)
     p.add_argument("--capacity-frac", type=float, default=0.5)
     p.add_argument("--minutes", type=float, default=1440.0)

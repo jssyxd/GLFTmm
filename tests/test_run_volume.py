@@ -119,10 +119,26 @@ def test_a_moved_touch_replaces_the_level(monkeypatch):
     first = len(client.placed)
 
     clock["now"] += 1.0
-    asyncio.run(maker.on_book(book("100.10", "100.12")))
+    asyncio.run(maker.on_book(book("100.02", "100.04")))
 
     assert len(client.placed) > first, "a moved touch should replace the quote"
     assert client.cancelled, "the old levels should be cancelled, not left behind"
+
+
+def test_a_sharp_move_cancels_and_freezes(monkeypatch):
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr("run_volume.time.time", lambda: clock["now"])
+    maker, client = make()
+
+    asyncio.run(maker.on_book(book("100.00", "100.02")))
+    placed = len(client.placed)
+
+    clock["now"] += 1.0
+    asyncio.run(maker.on_book(book("100.60", "100.62")))
+
+    assert len(client.placed) == placed, "the kill must not place into the move"
+    assert client.cancelled, "the resting levels must come down"
+    assert maker.frozen_until["T"] > clock["now"]
 
 
 def test_a_weaker_signal_quotes_further_out(monkeypatch):
