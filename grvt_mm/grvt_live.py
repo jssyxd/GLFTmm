@@ -228,7 +228,19 @@ class GrvtLive:
     and nothing reaches the venue.
     """
 
-    def __init__(self, *, env: str = "production", dry_run: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        env: str = "production",
+        dry_run: bool = True,
+        order_transport: str = "rest",
+    ) -> None:
+        """`order_transport` is "rest" or "ws".
+
+        A maker that cancels and replaces on every book update pays a full
+        HTTPS round trip per order over "rest". The venue accepts the same
+        order over the websocket, which is what a churning maker needs.
+        """
         api_key, private_key, sub_account_id = _credentials()
         self.sub_account_id = sub_account_id
         self.dry_run = dry_run
@@ -237,7 +249,7 @@ class GrvtLive:
             env,
             api_key=api_key,
             signer=PrivateKeySigner(private_key),
-            order_transport="rest",
+            order_transport=order_transport,
         )
         self.orders_sent = 0
         self.orders_cancelled = 0
@@ -360,6 +372,19 @@ class GrvtLive:
             out[instrument] = (notional, unrealised)
         return out
 
+    async def account_summary(self) -> Any:
+        """The trading sub account's equity and free balance."""
+        return await self._client.sub_account_summary(sub_account_id=self.sub_account_id)
+
+    async def fills(self, start_time: Any = None, limit: int = 200) -> list[Any]:
+        """The fills since `start_time`, for the turnover count."""
+        response = await self._client.fill_history(
+            sub_account_id=self.sub_account_id,
+            start_time=start_time,
+            limit=limit,
+        )
+        return list(getattr(response, "result", None) or [])
+
     async def find_order(self, client_order_id: int) -> VenueOrder | None:
         """The open order with this client order id.
 
@@ -446,6 +471,74 @@ class GrvtLive:
 
         raise GrvtError(
             f"the order {client_order_id} was accepted but its venue order id did not appear"
+        )
+
+    async def place_post_only_fast(
+        self,
+        instrument: str,
+        price: Decimal,
+        size: Decimal,
+        *,
+        is_buying: bool,
+        client_order_id: int | None = None,
+    ) -> int:
+        """Places the order and returns the client order id, without a lookup.
+
+        The answer to create carries a placeholder order id, so
+        `place_post_only` polls `open_orders` until the real one appears. That
+        polls an endpoint the venue rate limits, once a place, and a maker that
+        churns cannot afford it. The venue accepts a cancel by client order id
+        (``ApiCancelOrderRequest.client_order_id``), so the client id is the
+        handle and the venue id is never needed.
+        """
+        spec = self.instrument(instrument)
+        if price <= 0 or size <= 0:
+            raise GrvtError(f"{instrument}: the price {price} and the size {size} must be positive")
+        if price * size < spec.min_notional:
+            raise GrvtError(
+                f"{instrument}: the order's notional {price * size} is below the minimum {spec.min_notional}"
+            )
+        if client_order_id is None:
+            client_order_id = self._next_client_order_id()
+
+        if self.dry_run:
+            self.orders_sent += 1
+            LOG.info(
+                "dry run: would place %s %s %s @ %s (client order id %s)",
+                "buy" if is_buying else "sell",
+                size,
+                instrument,
+                price,
+                client_order_id,
+            )
+            return client_order_id
+
+        order = m.OrderInput(
+            sub_account_id=str(self.sub_account_id),
+            time_in_force=enums.TimeInForce.GOOD_TILL_TIME,
+            post_only=True,
+            legs=[
+                m.OrderLeg(
+                    instrument=instrument,
+                    size=size,
+                    limit_price=price,
+                    is_buying_asset=is_buying,
+                )
+            ],
+            metadata=m.OrderMetadataInput(client_order_id=str(client_order_id)),
+        )
+        await self._client.create_order(order=order)
+        self.orders_sent += 1
+        return client_order_id
+
+    async def cancel_client(self, client_order_id: int) -> None:
+        """Cancels an order by its client order id, the venue's own handle."""
+        if self.dry_run:
+            LOG.info("dry run: would cancel client order %s", client_order_id)
+            return
+        await self._client.cancel_order(
+            sub_account_id=self.sub_account_id,
+            client_order_id=str(client_order_id),
         )
 
     async def cancel_by_client_order_id(self, client_order_id: int) -> str | None:
