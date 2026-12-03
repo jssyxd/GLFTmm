@@ -948,6 +948,7 @@ def main() -> int:
     rest_base = VENUES[a.venue]["rest"]
 
     auth_holder = {"token": None, "minted": 0.0}
+    fill_poll_tick = [0]
 
     # The venue fill source needs a signed auth token, which the account poll
     # only mints when --auth-poll is on.  Asking for the venue's fill records
@@ -1019,8 +1020,15 @@ def main() -> int:
 
             # The venue's own order history is the authoritative fill record; the
             # position-delta method above cannot see a round trip that opened and
-            # closed inside this poll window.
-            if collector is not None and auth_holder["token"]:
+            # closed inside this poll window.  It is polled every OTHER iteration:
+            # at the account cadence (1.5 s) the two calls together rate-limited the
+            # RH endpoint (6 x HTTP 429 in a 5-minute leg), and a fill 3 s late is
+            # still a fill the collector dedupes, while the inventory read must stay
+            # fresh because the box is enforced against it.
+            poll_fills = collector is not None and auth_holder["token"] and (
+                fill_poll_tick[0] % 2 == 0)
+            fill_poll_tick[0] += 1
+            if poll_fills:
                 try:
                     mids = {s: st.last_mid or 0.0 for s, st in states.items()}
                     new_fills = await asyncio.to_thread(collector.poll,

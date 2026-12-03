@@ -253,6 +253,9 @@ def load_telemetry(host: str, root: Path) -> list[dict]:
 
     for kind, sub in (("fill", "fills"), ("order", "orders"), ("tox", "tox")):
         for path in sorted((tel / sub).glob("*.jsonl")) if (tel / sub).is_dir() else []:
+            # per-file running position for venue-sourced fills (they carry the
+            # filled size, not the position after it)
+            running_inv: dict[str, float] = {}
             for rec in read_jsonl(path):
                 ts = int(rec.get("ts") or 0)
                 if not ts:
@@ -270,15 +273,32 @@ def load_telemetry(host: str, root: Path) -> list[dict]:
                 # always runs with --live: telemetry rows are live by construction
                 r["session_mode"] = "LIVE"
                 if kind == "fill":
-                    delta = float(rec.get("delta") or 0.0)
                     mid = float(rec.get("mid") or 0.0)
+                    if "delta" in rec:
+                        # position-delta source: the log records the change and the
+                        # position after it
+                        delta = float(rec.get("delta") or 0.0)
+                        inv_after = float(rec.get("inv_after") or 0.0)
+                        notional = abs(delta) * mid if mid else 0.0
+                    else:
+                        # venue order history (fill_collector): one record per
+                        # order, with the filled size and its own price; the
+                        # position after it is not reported, so it is accumulated
+                        side = str(rec.get("side") or "")
+                        size = float(rec.get("size") or 0.0)
+                        delta = size if side == "buy" else -size
+                        pos = running_inv.get(str(rec.get("symbol") or ""), 0.0) + delta
+                        running_inv[str(rec.get("symbol") or "")] = pos
+                        inv_after = pos
+                        notional = float(rec.get("quote") or 0.0) or (
+                            abs(delta) * float(rec.get("price") or mid or 0.0))
                     r.update(
                         record_type="fill",
                         fill_side="buy" if delta > 0 else ("sell" if delta < 0 else "flat"),
                         fill_delta=delta,
-                        fill_inv_after=float(rec.get("inv_after") or 0.0),
+                        fill_inv_after=inv_after,
                         fill_mid=mid,
-                        fill_notional_usd=delta * mid,
+                        fill_notional_usd=notional,
                     )
                 elif kind == "order":
                     r.update(
