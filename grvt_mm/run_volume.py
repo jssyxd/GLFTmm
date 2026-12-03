@@ -145,6 +145,7 @@ class VolumeMaker:
         self.fills = 0
         self.fill_notional = Decimal("0")
         self.fee = Decimal("0")
+        self.realised = Decimal("0")
         self._seen_fills: set[str] = set()
         self._started_ms = int(time.time() * 1000)
         self._started_ns = self._started_ms * 1_000_000
@@ -459,11 +460,15 @@ class VolumeMaker:
                 self.inventory[symbol] = float(notional)
                 self.unrealised[symbol] = float(unrealised)
                 total += float(unrealised)
-            if abs(total) >= self.max_loss_usd:
+            # The budget is the account's result, not just the open position:
+            # a maker can round-trip at a loss all day and never show an
+            # unrealised loss at the moment it is measured.
+            result = float(self.realised) - float(self.fee) + total
+            if result <= -self.max_loss_usd:
                 LOG.error(
-                    "the loss budget of %.2f USDT is spent (unrealised %.2f); stopping",
+                    "the loss budget of %.2f USDT is spent (realised+unrealised %.2f); stopping",
                     self.max_loss_usd,
-                    total,
+                    result,
                 )
                 self._stop.set()
                 with contextlib.suppress(Exception):
@@ -494,6 +499,7 @@ class VolumeMaker:
                 self.fills += 1
                 self.fill_notional += (fill.size or ZERO) * (fill.price or ZERO)
                 self.fee += fill.fee or ZERO
+                self.realised += fill.realized_pnl or ZERO
 
     def report(self) -> str:
         hours = max(1e-9, (time.time() * 1000 - self._started_ms) / 3_600_000)
@@ -502,7 +508,7 @@ class VolumeMaker:
         return (
             f"fills={self.fills} notional={self.fill_notional:.2f} "
             f"rate={rate:.0f} USDT/h fee={self.fee:.5f} realised={(-self.fee):.5f} "
-            f"unrealised={unreal:+.4f} resting={len(self.orders)} "
+            f"unrealised={unreal:+.4f} realised={float(self.realised):+.4f} resting={len(self.orders)} "
             f"placed={self.placed} cancelled={self.cancelled} refused={self.refused} "
             f"rate_limited={self._rate_limited} kills={self.kills} tox={self.tox_blocks}"
         )
