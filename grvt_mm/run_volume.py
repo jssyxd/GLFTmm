@@ -561,7 +561,19 @@ def parse() -> argparse.Namespace:
     p.add_argument("--leverage", type=int, default=3)
     p.add_argument("--capacity-frac", type=float, default=0.5)
     p.add_argument("--minutes", type=float, default=1440.0)
-    return p.parse_args()
+    # The unit started the gated maker and passes its flags; accepting them
+    # here lets the unit name this file without a second edit.
+    p.add_argument("--venue", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--params", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--max-order-usd", type=float, default=None, dest="legacy_size_usd", help=argparse.SUPPRESS)
+    p.add_argument("--max-open-orders", type=int, default=None, help=argparse.SUPPRESS)
+    p.add_argument("--live", action="store_true", help=argparse.SUPPRESS)
+    args = p.parse_args()
+    if args.legacy_size_usd is not None:
+        args.size_usd = args.legacy_size_usd
+    if args.live:
+        args.dry_run = False
+    return args
 
 
 def main() -> None:
