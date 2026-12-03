@@ -266,6 +266,37 @@ class MatrixGate:
             horizons=tuple(sorted(c.horizon_s for c in cells)),
         )
 
+    def width_signal(self, symbol: str, ts_ms: int, side: str) -> float:
+        """How much wider than the base quote a side should rest.
+
+        A veto is the wrong shape for a maker whose job is turnover: a cell
+        that fails the precision bar still has a book to quote, and refusing
+        to quote at all throws away every fill. The evidence becomes a
+        distance instead. One is a quote at the base width, and each weaker
+        grade pushes the quote further from the touch and shrinks it.
+
+        * a cell whose model clears the bar quotes at the base width
+        * a trained cell below the bar quotes wider
+        * an untrained cell quotes wider still
+        * a symbol absent from the matrix is not quoted at all
+        """
+        if side not in ("bid", "ask"):
+            raise ValueError(f"side must be 'bid' or 'ask', not {side!r}")
+        if symbol not in self.symbols:
+            return 0.0
+        state = self.market_state(ts_ms, symbol)
+        target = "y_up" if side == "ask" else "y_down"
+        cells = self.symbols[symbol].cells_for(DIRECTION, state)
+        if not cells:
+            return 3.0
+        cell = min(cells, key=lambda c: c.horizon_s)
+        if not cell.trained:
+            return 2.0
+        model = (cell.metrics.get("models") or {}).get(target) or {}
+        if model.get("usable"):
+            return 1.0
+        return 1.5
+
     def toxicity_verdict(self, symbol: str, ts_ms: int, horizon_s: int) -> Verdict:
         """Whether the toxicity gate for a symbol and state may be relied on."""
         state = self.market_state(ts_ms, symbol)
