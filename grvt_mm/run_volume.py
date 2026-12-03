@@ -133,6 +133,7 @@ class VolumeMaker:
         self.fee = Decimal("0")
         self._seen_fills: set[str] = set()
         self._started_ms = int(time.time() * 1000)
+        self._started_ns = self._started_ms * 1_000_000
         self._stop = asyncio.Event()
         self._tasks: list[asyncio.Task] = []
 
@@ -396,12 +397,19 @@ class VolumeMaker:
         while not self._stop.is_set():
             await asyncio.sleep(self.fill_refresh_s)
             try:
-                rows = await self.client.fills(start_time=self._started_ms, limit=200)
+                # No start_time: the venue wants a Timestamp object and silently
+                # returns the recent page anyway; the seen-set is the filter.
+                rows = await self.client.fills(limit=200)
             except Exception as exc:  # noqa: BLE001
                 LOG.debug("the fill poll failed: %s", exc)
                 continue
             for fill in rows:
-                key = f"{getattr(fill, 'event_time', '')}:{getattr(fill, 'size', '')}:{getattr(fill, 'price', '')}:{getattr(fill, 'instrument', '')}"
+                # Only this run's fills: the venue returns the page newest first,
+                # and the count is the turnover of this process, not the account.
+                stamp = getattr(getattr(fill, "event_time", None), "nanoseconds", None)
+                if stamp is not None and stamp < self._started_ns:
+                    continue
+                key = f"{stamp}:{getattr(fill, 'size', '')}:{getattr(fill, 'price', '')}:{getattr(fill, 'instrument', '')}"
                 if key in self._seen_fills:
                     continue
                 self._seen_fills.add(key)
@@ -550,7 +558,7 @@ def parse() -> argparse.Namespace:
     p.add_argument("--inv-refresh-s", type=float, default=2.0)
     p.add_argument("--fill-refresh-s", type=float, default=10.0)
     p.add_argument("--max-ops-per-s", type=float, default=10.0)
-    p.add_argument("--leverage", type=int, default=10)
+    p.add_argument("--leverage", type=int, default=3)
     p.add_argument("--capacity-frac", type=float, default=0.5)
     p.add_argument("--minutes", type=float, default=1440.0)
     return p.parse_args()
