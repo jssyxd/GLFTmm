@@ -31,10 +31,6 @@ UV="${UV:-/root/.local/bin/uv}"
 
 # venue:symbol:flags:envfile
 LEGS=(
-  "rh:CRWV:--inside-ticks 1:/root/.lighter-rh.env"
-  "rh:NVDA:--inside-ticks 1:/root/.lighter-rh.env"
-  "rh:XAG:--inside-ticks 1:/root/.lighter-rh.env"
-  "rh:INTC:--inside-ticks 0 --pad-ticks 1:/root/.lighter-rh.env"
   "mainnet:VARIATIONAL:--inside-ticks 1:/root/.lighter-mainnet.env"
 )
 
@@ -55,6 +51,7 @@ for leg in "${LEGS[@]}"; do
       --simple-requote --requote-min-ms "$REQUOTE_MS" \
       --tox-gate-ms 1500 --tox-models "$TOX" --warmup "$WARMUP" \
       --tox-log "$TELEMETRY/tox" --order-log "$TELEMETRY/orders" --fill-log "$TELEMETRY/fills" \
+      --fills-from-venue --auth-poll \
       $flags >> "$log" 2>&1
   # hard flat: cancel-all + reduce-only IOC, whatever the exit reason
   "$UV" run --quiet --with lighter-sdk python 05_lighter_mm/flat.py "$venue" "$sym" >> "$log" 2>&1
