@@ -270,15 +270,34 @@ def load_telemetry(host: str, root: Path) -> list[dict]:
                 # always runs with --live: telemetry rows are live by construction
                 r["session_mode"] = "LIVE"
                 if kind == "fill":
-                    delta = float(rec.get("delta") or 0.0)
                     mid = float(rec.get("mid") or 0.0)
+                    if "delta" in rec:
+                        # position-delta source: the log records the change and the
+                        # position after it
+                        delta = float(rec.get("delta") or 0.0)
+                        inv_after = float(rec.get("inv_after") or 0.0)
+                        notional = abs(delta) * mid if mid else 0.0
+                    else:
+                        # venue order history (fill_collector): one record per
+                        # order, with the filled size and its own price; the
+                        # position after it is not reported, so it is accumulated
+                        side = str(rec.get("side") or "")
+                        size = float(rec.get("size") or 0.0)
+                        delta = size if side == "buy" else -size
+                        # the venue reports the order, not the position after it.
+                        # Accumulating would anchor on whichever record happened to
+                        # be first in the file and drift across a restart, so the
+                        # field is left explicitly unknown instead of invented.
+                        inv_after = float("nan")
+                        notional = float(rec.get("quote") or 0.0) or (
+                            abs(delta) * float(rec.get("price") or mid or 0.0))
                     r.update(
                         record_type="fill",
                         fill_side="buy" if delta > 0 else ("sell" if delta < 0 else "flat"),
                         fill_delta=delta,
-                        fill_inv_after=float(rec.get("inv_after") or 0.0),
+                        fill_inv_after=inv_after,
                         fill_mid=mid,
-                        fill_notional_usd=delta * mid,
+                        fill_notional_usd=notional,
                     )
                 elif kind == "order":
                     r.update(

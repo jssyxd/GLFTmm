@@ -40,6 +40,7 @@ from collections import Counter, deque
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import features as F  # noqa: E402
+import fill_collector as FC  # noqa: E402
 import gbdt  # noqa: E402
 import params as P  # noqa: E402
 import regime as R  # noqa: E402
@@ -131,12 +132,63 @@ class SymbolState:
         # toxicity gate (H=1 s markout model; cuts quoting for a few hundred ms)
         self.tox_model = None
         self.tox_thr = None
+        self.tox_feats: list[str] = []
+        # market state -> (model, threshold, feature list, horizon), from a
+        # walk-forward artifact tree; empty on the flat <venue>_<sym>_<h>s.json layout
+        self.tox_by_state: dict[str, tuple] = {}
         self.tox_until_ms = 0
         self.tox_blocked_ms = 0
+        # sessions the operator has taken this symbol out of (e.g. PRE/POST on a
+        # symbol whose per-session record is bad); quoting stops, inventory is
+        # flattened once per transition
+        self.no_quote_sessions: set[str] = set()
+        self.session_state: str = ""
         self.created_ms = int(time.time() * 1000)
         self.tox_events = []
         self.equity = None
         self.spread_hist: deque = deque(maxlen=4000)   # (ts, spread_bps), sampled 1/s
+
+    def _load_state_models(self) -> None:
+        """Per-market-state toxicity cells, if the artifact tree carries them.
+
+        tox_walkforward.py writes <tox_dir>/<venue>/<SYMBOL>/<STATE>/<h>s.json with
+        the market state as the CELL KEY (the same shape upstream's model_matrix
+        uses for the direction model): the state is not a feature, so the flat
+        model's feature vector stays valid and selecting a cell is one lookup.
+        """
+        sym_dir = os.path.join(self.tox_dir, self.p.venue,
+                               self.p.symbol.replace("/", "_"))
+        if not os.path.isdir(sym_dir):
+            return
+        for state in sorted(os.listdir(sym_dir)):
+            best = None
+            for h in (1, 5, 15, 30):
+                cpath = os.path.join(sym_dir, state, f"{h}s.json")
+                if not os.path.exists(cpath):
+                    continue
+                try:
+                    meta = json.load(open(cpath, encoding="utf-8")).get("meta", {})
+                except Exception:
+                    continue
+                if not meta.get("usable"):
+                    continue
+                if not gate_accepts(meta, getattr(self, "tox_allow_unusable", False)):
+                    continue
+                if best is None or (meta.get("auc_ws") or 0) > best[0]["auc_ws"]:
+                    best = (meta, cpath)
+            if not best:
+                continue
+            try:
+                model = gbdt.StumpBooster.load(best[1])
+            except Exception:
+                log.exception("%s: state model %s failed to load", self.p.symbol, state)
+                continue
+            self.tox_by_state[state] = (
+                model, float(best[0].get("threshold", 0.5)),
+                list(getattr(model, "features", []) or self.tox_feats), best[0].get("h"))
+            log.info("%s: toxicity gate cell %s H=%ds thr=%.3f auc_ws=%.3f lift=%.2f",
+                     self.p.symbol, state, best[0]["h"],
+                     self.tox_by_state[state][1], best[0]["auc_ws"], best[0]["lift"])
 
     # ---- model ---------------------------------------------------------
     def load_models(self, artifacts: str) -> None:
@@ -158,14 +210,16 @@ class SymbolState:
                 meta = json.load(open(tpath, encoding="utf-8")).get("meta", {})
             except Exception:
                 continue
-            ok = (meta.get("lift") or 0) >= 3 and (meta.get("auc_ws") or 0) >= 0.65 \
-                 and (meta.get("positives") or 0) >= 20
+            ok = gate_accepts(meta, getattr(self, "tox_allow_unusable", False))
             if ok and (best is None or (meta.get("auc_ws") or 0) > best[0]["auc_ws"]):
                 best = (meta, tpath)
         if best:
             try:
                 self.tox_model = gbdt.StumpBooster.load(best[1])
                 self.tox_thr = float(best[0].get("threshold", 0.5))
+                # the model's own feature list: a model trained with extra columns
+                # (regime one-hots) would otherwise be fed the module constant
+                self.tox_feats = list(getattr(self.tox_model, "features", []) or [])
                 log.info("%s: toxicity gate H=%ds thr=%.3f auc_ws=%.3f lift=%.2f n=%d",
                          self.p.symbol, best[0]["h"], self.tox_thr, best[0]["auc_ws"],
                          best[0]["lift"], best[0]["positives"])
@@ -175,6 +229,7 @@ class SymbolState:
         else:
             log.warning("%s: no toxicity model passing the gate under %s -> gate off",
                         self.p.symbol, self.tox_dir)
+        self._load_state_models()
         d = os.path.join(artifacts, self.p.venue, self.p.symbol.replace("/", "_"))
         mpath = os.path.join(d, "metrics.json")
         if not os.path.exists(mpath):
@@ -284,6 +339,73 @@ class SymbolState:
         return (self.last_mid / ref - 1.0) * 1e4 if ref else 0.0
 
 
+GATE_MIN_POSITIVES = 30
+
+
+def gate_accepts(meta: dict, allow_unusable: bool = False) -> bool:
+    """Whether a toxicity model may be wired into the live gate.
+
+    Deny by default: the trainer writes `usable` from a verdict that still sees
+    the test set (threshold picked on it, early stopping on it), so a model that
+    does not even claim `usable` must never reach real money.  A leakage-free
+    walk-forward then supplies the numbers this checks.
+    """
+    if not allow_unusable and meta.get("usable") is not True:
+        return False
+    return ((meta.get("lift") or 0) >= 3.0
+            and (meta.get("auc_ws") or 0) >= 0.65
+            and (meta.get("positives") or 0) >= GATE_MIN_POSITIVES)
+
+
+def session_block_reason(sess, no_quote_sessions) -> str | None:
+    """Why quoting must stop in this session, or None to keep quoting.
+
+    Two independent reasons: the venue clock (`sess.allow`, e.g. an equity
+    perp outside its trading window) and an operator decision recorded per
+    symbol (a session whose live record is bad).
+    """
+    if not sess.allow:
+        return f"session_{sess.name}"
+    if sess.name in (no_quote_sessions or ()):
+        return f"session_denied_{sess.name}"
+    return None
+
+
+def parse_no_quote_sessions(spec: str) -> dict[str, set[str]]:
+    """`CRWV:PRE,CRWV:POST,INTC:PRE` -> {"CRWV": {"PRE","POST"}, "INTC": {"PRE"}}."""
+    out: dict[str, set[str]] = {}
+    for item in (spec or "").split(","):
+        item = item.strip()
+        if not item or ":" not in item:
+            continue
+        sym, sess = item.split(":", 1)
+        out.setdefault(sym.strip(), set()).add(sess.strip().upper())
+    return out
+
+
+def parse_account_index(raw: str | None) -> int | None:
+    """The account index from the environment, or None when it is not set.
+
+    `int(os.environ.get(...) or 0)` turns a missing variable into 0, and 0 is a
+    valid account index, so the `if account_index` that gated the account loop
+    silently disabled polling for any account 0.  Absent means None here.
+    """
+    if raw is None or not str(raw).strip():
+        return None
+    return int(str(raw).strip())
+
+
+def order_adds_inventory(side: str, inv: float) -> bool:
+    """True if placing this order would increase the absolute inventory.
+
+    A buy adds to a long (or flattens a short), a sell adds to a short (or
+    flattens a long).  Only the adding direction needs free collateral.
+    """
+    if side == "buy":
+        return inv >= 0
+    return inv <= 0
+
+
 def fetch_account(rest_base: str, account_index: int, auth: str | None = None) -> dict:
     """Account read: collateral + signed position per market.
 
@@ -359,14 +481,14 @@ class MarketMaker:
         self.tox_check(st, tr)
 
     def tox_check(self, st: SymbolState, tr: dict) -> None:
-        from toxicity import FEATURES as TOX_FEATURES, live_row
+        from toxicity import FEATURES as TOX_FEATURES, live_row, select_gate
         """H=1 s adverse-markout gate: a toxic print blocks quoting for --tox-gate-ms.
 
         The model was trained on trade events (features as of the print), so it is
         evaluated on prints, not on every book tick.  Cost per print is one small
         DataFrame build; at <= a few prints/s that is negligible.
         """
-        if st.tox_model is None or not self.args.tox_gate_ms:
+        if (st.tox_model is None and not st.tox_by_state) or not self.args.tox_gate_ms:
             return
         now_ms = int(tr.get("ts_ms") or time.time() * 1000)
         # warm-up guard: the 30/60 s windows need >=60 s of merged books.  On a short or
@@ -378,8 +500,14 @@ class MarketMaker:
         row = live_row(list(st.books), list(st.trades), st.p.symbol, now_ms)
         if row is None:
             return
+        # pick the cell for the market state we are in; the flat model is the
+        # fallback, so a tree without cells behaves exactly as before
+        state = R.session_of(now_ms, st.p.symbol).name
+        model, thr, feats, is_cell = select_gate(
+            st.tox_by_state, state, st.tox_model, st.tox_thr,
+            st.tox_feats or list(TOX_FEATURES))
         try:
-            p = float(st.tox_model.predict_proba([[row.get(k, 0.0) for k in TOX_FEATURES]])[0])
+            p = float(model.predict_proba([[row.get(k, 0.0) for k in feats]])[0])
         except Exception:
             st.stats["tox_errors"] += 1
             return
@@ -388,8 +516,9 @@ class MarketMaker:
             try:
                 os.makedirs(self.args.tox_log, exist_ok=True)
                 rec = {"ts": now_ms, "venue": st.p.venue, "symbol": st.p.symbol,
-                       "p": round(p, 6), "thr": round(st.tox_thr, 6),
-                       "decision": "block" if p >= st.tox_thr else "allow"}
+                       "p": round(p, 6), "thr": round(thr, 6), "state": state,
+                       "cell": is_cell,
+                       "decision": "block" if p >= thr else "allow"}
                 rec.update({k: (round(v, 6) if isinstance(v, float) else v) for k, v in row.items()})
                 with open(os.path.join(self.args.tox_log, f"{st.p.venue}.jsonl"), "a") as fh:
                     fh.write(json.dumps(rec) + "\n")
@@ -399,7 +528,7 @@ class MarketMaker:
             try:
                 with open(os.path.join("data", "run", f"tox_debug_{st.p.venue}.jsonl"), "a") as fh:
                     fh.write(json.dumps({"ts": now_ms, "symbol": st.p.symbol, "p": p,
-                                         "thr": st.tox_thr, "row": row,
+                                         "thr": thr, "state": state, "row": row,
                                          "n_books": len(st.books), "n_trades": len(st.trades),
                                          "last_book_ts": st.books[-1]["ts"] if st.books else 0,
                                          "first_book_ts": st.books[0]["ts"] if st.books else 0,
@@ -407,16 +536,16 @@ class MarketMaker:
                                          "books_in_30s": sum(1 for b in st.books if b["ts"] > now_ms - 30000)}) + "\n")
             except Exception:
                 pass
-        if p >= st.tox_thr:
+        if p >= thr:
             wall = int(time.time() * 1000)
             prev = st.tox_until_ms
             st.tox_until_ms = max(prev, wall + self.args.tox_gate_ms)
             st.tox_blocked_ms += max(0, st.tox_until_ms - max(prev, wall))
             st.stats["tox_triggers"] += 1
             if self.args.verbose:
-                log.debug("%s tox trigger p=%.3f thr=%.3f", st.p.symbol, p, st.tox_thr)
+                log.debug("%s tox trigger p=%.3f thr=%.3f state=%s", st.p.symbol, p, thr, state)
             st.tox_events.append({"ts": now_ms, "symbol": st.p.symbol, "p": round(p, 4),
-                                  "thr": round(st.tox_thr, 4), "usd": tr.get("usd"),
+                                  "thr": round(thr, 4), "state": state, "usd": tr.get("usd"),
                                   "side": tr.get("taker_side")})
 
     async def step(self, st: SymbolState, snap, now_ms: int) -> None:
@@ -449,11 +578,16 @@ class MarketMaker:
             st.stats["vpin_cuts"] += 1
             return
 
-        # 4. session gate
+        # 4. session gate (venue-closed session, or one the operator has removed)
         sess = R.session_of(now_ms, p.symbol)
-        if not sess.allow:
-            await self.flatten(st, f"session_{sess.name}")
+        why = session_block_reason(sess, st.no_quote_sessions)
+        if why:
+            if st.session_state != why:
+                st.session_state = why
+                await self.flatten(st, why)
+            st.stats[f"skip_session_{sess.name}"] += 1
             return
+        st.session_state = sess.name
 
         # 4b. toxicity gate (H=1 s model, triggered by prints)
         st.stats["steps"] += 1
@@ -505,11 +639,16 @@ class MarketMaker:
 
         # 6. inventory hard box + cooldown
         cooling = {s: (now_ms - st.last_fill_ms[s]) < p.cooldown_s * 1000 for s in ("buy", "sell")}
-        allow_buy = inv_usd < p.q_max_usd and not cooling["buy"] and p_down < st.thresholds["y_down"]
-        allow_sell = inv_usd > -p.q_max_usd and not cooling["sell"] and p_up < st.thresholds["y_up"]
+        # The box is checked against where a fill leaves us, not where we are now:
+        # the old check (inv_usd < q_max) authorised the very order that broke it.
+        # The reducing side is never blocked, so a position can always be shrunk.
+        allow_buy = (P.inventory_allows(p, inv_usd, p.q_max_usd, q["size_bid"], q["bid"], "buy")
+                     and not cooling["buy"] and p_down < st.thresholds["y_down"])
+        allow_sell = (P.inventory_allows(p, inv_usd, p.q_max_usd, q["size_ask"], q["ask"], "sell")
+                      and not cooling["sell"] and p_up < st.thresholds["y_up"])
 
-        await self.reconcile(st, "buy", q["bid"] if allow_buy else 0.0, q["size"], now_ms)
-        await self.reconcile(st, "sell", q["ask"] if allow_sell else 0.0, q["size"], now_ms)
+        await self.reconcile(st, "buy", q["bid"] if allow_buy else 0.0, q["size_bid"], now_ms)
+        await self.reconcile(st, "sell", q["ask"] if allow_sell else 0.0, q["size_ask"], now_ms)
 
         if time.time() - self.last_heartbeat > 5:
             self.last_heartbeat = time.time()
@@ -593,13 +732,31 @@ class MarketMaker:
         if self.args.max_open_orders and len(st.orders) >= self.args.max_open_orders:
             st.stats["open_order_skips"] += 1
             return
-        if self.args.live and self.live_available and self.live_available < price * size * 0.6:
+        # Only an order that ADDS inventory needs free collateral.  A reducing order
+        # frees margin, so holding it to the same test is a deadlock: once the
+        # position's margin eats the available balance, the bot can neither quote
+        # nor place the order that would shrink the position (seen on rh:INTC,
+        # stuck for hours with +0.4455 INTC and 0 orders on the book).
+        if (order_adds_inventory(side, st.inv)
+                and self.args.live and self.live_available
+                and self.live_available < price * size * 0.6):
             st.stats["margin_skips"] += 1
             return
         o = Order(market_id=p.market_id, symbol=p.symbol, side=side, price=price, size=size,
                   client_id=int(time.time() * 1000) % 2**31,
                   meta={"price_decimals": p.price_decimals, "size_decimals": p.size_decimals})
-        await self.signer.place(o)
+        try:
+            await self.signer.place(o)
+        except Exception as e:
+            # The venue's margin requirement is not the local 0.6*notional estimate:
+            # with a position open it stacks, so an order the guard allowed comes
+            # back 21739 ("not enough margin").  That is a skip, not a step failure:
+            # counting it keeps the requote loop alive and the telemetry honest.
+            if "21739" in str(e):
+                st.stats["venue_margin_rejects"] += 1
+                st.pending_free_at[side] = now_ms + self.args.requote_min_ms
+                return
+            raise
         self._log_order(st, side, "place", price, size, "quote")
         st.orders[side] = o
         st.last_requote_ms[side] = now_ms
@@ -618,8 +775,22 @@ class MarketMaker:
         px = ba * 1.01 if side == "buy" else bb * 0.99
         q = 10 ** p.size_decimals
         size = math.ceil(abs(st.inv) * q) / q
+        px = p.round_price(px, side)
+        # Dust positions: the close order's notional can fall under the venue's
+        # minimum.  Lighter exempts taker orders from the minimums ("Minimums
+        # apply to maker orders"), so an IOC close goes through; GRVT has a
+        # dedicated error for it (2067 PositionClosingNotionalBelowMinimum),
+        # so the same order would be rejected.  Say so instead of failing
+        # silently, and keep the size exact (a reduce-only order larger than
+        # the position is rejected too: 2401/2402).
+        notional = size * px
+        if notional < p.min_quote_usd:
+            log.warning("%s close position %s %.6f @ %.4f is $%.2f, under the venue "
+                        "minimum $%.2f: the venue may reject the close",
+                        p.symbol, side, size, px, notional, p.min_quote_usd)
+            st.stats["close_below_min"] += 1
         o = Order(market_id=p.market_id, symbol=p.symbol, side=side,
-                  price=p.round_price(px, side), size=size,
+                  price=px, size=size,
                   client_id=int(time.time() * 1000) % 2**31,
                   meta={"price_decimals": p.price_decimals, "size_decimals": p.size_decimals,
                         "reduce_only": True,
@@ -702,9 +873,16 @@ def main() -> int:
     ap.add_argument("--loop-ms", type=int, default=200)
     ap.add_argument("--requote-min-ms", type=int, default=1200,
                     help="min interval between cancel+place on one side (tx budget)")
-    ap.add_argument("--max-order-usd", type=float, default=12.0)
+    ap.add_argument("--max-order-usd", type=float, default=0.0,
+                    help="override per-market order size in USD (0 = params.json)")
     ap.add_argument("--live", action="store_true")
     ap.add_argument("--tox-models", default="", help="override the toxicity model dir")
+    ap.add_argument("--tox-allow-unusable", action="store_true",
+                    help="load a gate model even when its meta says usable=false "
+                         "(experiments only; production is deny-by-default)")
+    ap.add_argument("--no-quote-sessions", default="",
+                    help="SYMBOL:SESSION pairs to take out of quoting, e.g. "
+                         "CRWV:PRE,CRWV:POST,INTC:PRE,INTC:POST")
     ap.add_argument("--warmup", default="", help="dir with recorded merged books/prints to seed buffers")
     ap.add_argument("--max-open-orders", type=int, default=0,
                     help="cap resting orders per symbol (1 = single order in flight)")
@@ -729,15 +907,34 @@ def main() -> int:
     ap.add_argument("--tox-log", default="", help="dir for per-print gate decisions (jsonl)")
     ap.add_argument("--order-log", default="", help="dir for order events (jsonl)")
     ap.add_argument("--fill-log", default="", help="dir for inferred fills (position deltas, jsonl)")
+    ap.add_argument("--fills-from-venue", action="store_true",
+                    help="record fills from the venue's own order history instead of "
+                         "inferring them from position deltas.  The position-delta "
+                         "method loses every round trip that opens and closes inside "
+                         "one poll window (measured: 20% of all fills, 58% on INTC)")
     ap.add_argument("--tox-debug", type=int, default=0,
                     help="dump the first N gate evaluations (features + p) to data/run")
     ap.add_argument("--no-tox", action="store_true", help="disable the toxicity gate (and its imports)")
     ap.add_argument("--tox-gate-ms", type=int, default=1500,
                     help="block quoting this long after a toxic print (0 = gate off)")
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--profile", default="",
+                    help="force the account's latency profile "
+                         "(rh-standard / rh-premium / mainnet-standard); "
+                         "default = per-venue standard tier")
     a = ap.parse_args()
     global LATENCY_MS
+    try:
+        P.set_profile_override(a.profile or None)
+    except ValueError as e:
+        ap.error(str(e))
     LATENCY_MS = P.LATENCY_MS_BY_PROFILE[P.profile_of(a.venue)]["cancel"]
+    if a.profile:
+        log.warning("latency profile forced to %s (insert %d ms, cancel %d ms) — "
+                    "this must match the account's actual tier, or the quotes are "
+                    "priced against a latency the venue does not have",
+                    a.profile, P.LATENCY_MS_BY_PROFILE[a.profile]["insert"],
+                    P.LATENCY_MS_BY_PROFILE[a.profile]["cancel"])
 
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
@@ -745,6 +942,7 @@ def main() -> int:
     cfg = P.load(a.params) if os.path.exists(a.params) else {}
     rest = Rest(a.venue)
     reg = load_registry(a.venue, rest)
+    no_quote = parse_no_quote_sessions(a.no_quote_sessions)
 
     if a.symbols == "ALL_TRADEABLE":
         syms = [k.split(":", 1)[1] for k, v in cfg.items()
@@ -757,6 +955,7 @@ def main() -> int:
         return 2
 
     states: dict[str, SymbolState] = {}
+    sizing_problems: list[str] = []
     for s in syms:
         key = f"{a.venue}:{s}"
         if key in cfg:
@@ -768,14 +967,41 @@ def main() -> int:
                                size_decimals=m.size_decimals, tick_bps=m.tick_bps(),
                                min_quote_usd=m.min_quote_amount, min_base=m.min_base_amount)
         bucket = P.vpin_bucket_usd(reg[s].daily_ntl)
-        st = SymbolState(p, a.max_order_usd, dry=not a.live, vpin_bucket_usd=bucket)
+        # quote_pair() sizes the order from p.max_order_usd, so the flag has to be
+        # applied to the params -- passing it only to SymbolState left it unused
+        # and every quote went out at the params.json size (12.0) instead.
+        if a.max_order_usd:
+            p.max_order_usd = a.max_order_usd
         if a.q_max_usd:
             p.q_max_usd = a.q_max_usd
+        # Startup check: a sizing configuration the venue cannot execute is a
+        # misconfiguration, not a market condition.  Fail loudly instead of
+        # discovering it as a live rejection (Lighter 21706 / GRVT 2066).
+        ref_px = reg[s].last_price or 0.0
+        for problem in P.validate_sizing(p, ref_px):
+            log.error("%s: %s", s, problem)
+            sizing_problems.append(f"{s}: {problem}")
+        st = SymbolState(p, p.max_order_usd, dry=not a.live, vpin_bucket_usd=bucket)
+        st.no_quote_sessions = no_quote.get(s, set())
+        if st.no_quote_sessions:
+            log.warning("%s: quoting disabled in %s", s, sorted(st.no_quote_sessions))
         st.tox_dir_override = a.tox_models or None
         st.no_tox = a.no_tox
+        st.tox_allow_unusable = a.tox_allow_unusable
         st.load_models(a.artifacts)
         log.info("%s: vpin bucket $%.0f (24h ntl $%.0f)", s, bucket, reg[s].daily_ntl)
         states[s] = st
+
+    if sizing_problems:
+        for msg in sizing_problems:
+            log.error("sizing config: %s", msg)
+        if a.live:
+            # Going live with a configuration the venue cannot execute turns a
+            # misconfiguration into a live rejection (and possibly a position
+            # the bot cannot shrink).  Refuse to start.
+            log.critical("refusing to start live with %d sizing problem(s)", len(sizing_problems))
+            return 2
+        log.warning("dry-run continues with %d sizing problem(s)", len(sizing_problems))
 
     # the SDK's SignerClient creates an aiohttp session in __init__, which needs a running
     # event loop; build it inside run() and hand it to the maker then.
@@ -792,10 +1018,30 @@ def main() -> int:
         if d:
             os.makedirs(d, exist_ok=True)
 
-    account_index = int(os.environ.get("LIGHTER_ACCOUNT_INDEX", "0") or 0)
+    account_index = parse_account_index(os.environ.get("LIGHTER_ACCOUNT_INDEX"))
+    if a.live and account_index is None:
+        log.error("LIGHTER_ACCOUNT_INDEX is not set: live needs it to poll inventory; "
+                  "refusing to run blind")
+        return 2
     rest_base = VENUES[a.venue]["rest"]
 
     auth_holder = {"token": None, "minted": 0.0}
+    fill_poll_tick = [0]
+
+    # The venue fill source needs a signed auth token, which the account poll
+    # only mints when --auth-poll is on.  Asking for the venue's fill records
+    # implies it.
+    collector = None
+    if a.fills_from_venue:
+        if not a.live:
+            log.error("--fills-from-venue needs --live (it reads the account's orders)")
+            return 2
+        if not a.fill_log:
+            log.error("--fills-from-venue needs --fill-log")
+            return 2
+        a.auth_poll = True
+        collector = FC.FillCollector(a.venue, a.fill_log, Rest(a.venue), account_index)
+        log.info("fill source: venue order history (position-delta inference disabled)")
 
     def _mint_auth() -> None:
         if not (a.live and a.auth_poll and signer is not None):
@@ -835,19 +1081,41 @@ def main() -> int:
                     delta = new_inv - st.inv
                     st.stats["vol_base"] += abs(delta)
                     st.stats["fill_events"] += 1
-                    if a.fill_log:
+                    if a.fill_log and not a.fills_from_venue:
                         try:
                             os.makedirs(a.fill_log, exist_ok=True)
                             rec = {"ts": int(time.time() * 1000),
                                    "venue": str(st.p.venue), "symbol": str(st.p.symbol),
                                    "delta": float(delta), "inv_after": float(new_inv),
-                                   "mid": float(st.last_mid or 0.0)}
+                                   "mid": float(st.last_mid or 0.0),
+                                   "source": "position_delta"}
                             with open(os.path.join(a.fill_log, f"{st.p.venue}.jsonl"), "a") as fh:
                                 fh.write(json.dumps(rec) + "\n")
                         except Exception:
                             log.exception("fill log write failed")
                 st.inv = new_inv
                 st.equity = snap["equity"]
+
+            # The venue's own order history is the authoritative fill record; the
+            # position-delta method above cannot see a round trip that opened and
+            # closed inside this poll window.  It is polled every OTHER iteration:
+            # at the account cadence (1.5 s) the two calls together rate-limited the
+            # RH endpoint (6 x HTTP 429 in a 5-minute leg), and a fill 3 s late is
+            # still a fill the collector dedupes, while the inventory read must stay
+            # fresh because the box is enforced against it.
+            poll_fills = collector is not None and auth_holder["token"] and (
+                fill_poll_tick[0] % 2 == 0)
+            fill_poll_tick[0] += 1
+            if poll_fills:
+                try:
+                    mids = {s: st.last_mid or 0.0 for s, st in states.items()}
+                    new_fills = await asyncio.to_thread(collector.poll,
+                                                        auth_holder["token"], mids)
+                    if new_fills:
+                        log.info("venue fills: %d new (%d total)",
+                                 len(new_fills), collector.n_fills)
+                except Exception as e:
+                    log.warning("fill collector failed: %s", e)
 
             mm.live_equity = snap["equity"]
             mm.live_available = snap["available"]
@@ -892,7 +1160,7 @@ def main() -> int:
         if a.live and a.auth_poll:
             _mint_auth()
         acct = (asyncio.create_task(account_loop())
-                if a.live and account_index else None)
+                if a.live and account_index is not None else None)
         while not task.done() and not mm.killed:
             await asyncio.sleep(15)
             for s, st in states.items():

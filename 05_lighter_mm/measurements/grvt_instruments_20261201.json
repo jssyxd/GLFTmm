@@ -1,0 +1,1821 @@
+{
+  "source": "POST https://market-data.grvt.io/lite/v1/instruments (production market-data gateway)",
+  "fetched_at": "2026-12-01T10:53:00",
+  "note": "GRVT instrument specs read live from the public market-data gateway. min_notional is the venue's minimum ORDER NOTIONAL (error 2066 NotionalBelowMinimum, 'try again with a higher price or size' -> the venue validates the notional at the order's own limit price). min_size is the minimum contract size and also the size grain (error 2065 InvalidContractGrainSize). max_position_size is the hard position cap (errors 2081 MaximumPositionSizeExceeded / 2083).",
+  "venue_min_notional_usd": {
+    "all_rwa_perps": 5.0,
+    "equity_count": 99,
+    "commodity_count": 15,
+    "exceptions": {
+      "BCH_USDT_Perp": "20.0",
+      "BTC_USDT_Perp": "100.0",
+      "ETH_USDT_Perp": "20.0",
+      "LINK_USDT_Perp": "20.0",
+      "LTC_USDT_Perp": "20.0"
+    }
+  },
+  "watchlist": [
+    {
+      "instrument": "NVDA_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "88888.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "INTC_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "200000.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "QQQ_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "27322.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "CRWV_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "40000.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "XAG_USDT_Perp",
+      "asset_class": "COMMODITY",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "5.0",
+      "max_position_size": "1250000.0",
+      "base_decimals": 6,
+      "quote_decimals": 6,
+      "funding_interval_hours": 4
+    },
+    {
+      "instrument": "SPY_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "25700.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "TSLA_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "58800.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "AAPL_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "15375.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "AMZN_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "75470.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "META_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "6734.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "COIN_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "23000.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "HOOD_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "54000.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "AMD_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "10000.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "MSFT_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "9478.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "GOOGL_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "13793.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    },
+    {
+      "instrument": "PLTR_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "111111.0",
+      "base_decimals": 9,
+      "quote_decimals": 6,
+      "funding_interval_hours": 8
+    }
+  ],
+  "all_instruments": [
+    {
+      "instrument": "AAOI_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "20000.0"
+    },
+    {
+      "instrument": "AAPL_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "15375.0"
+    },
+    {
+      "instrument": "AAVE_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "7729.0"
+    },
+    {
+      "instrument": "ADA_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "3333004.0"
+    },
+    {
+      "instrument": "AI16Z_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "100.0",
+      "min_notional": "5.0",
+      "max_position_size": "24040886.0"
+    },
+    {
+      "instrument": "AMAT_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "6666.0"
+    },
+    {
+      "instrument": "AMD_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "10000.0"
+    },
+    {
+      "instrument": "AMZN_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "75470.0"
+    },
+    {
+      "instrument": "ANTHROPIC_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "15000.0"
+    },
+    {
+      "instrument": "ARB_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "6774946.0"
+    },
+    {
+      "instrument": "ARM_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "13200.0"
+    },
+    {
+      "instrument": "ASML_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "2222.0"
+    },
+    {
+      "instrument": "ASTER_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "1414694.0"
+    },
+    {
+      "instrument": "ASTS_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "34780.0"
+    },
+    {
+      "instrument": "ATOM_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.001",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "634786.0"
+    },
+    {
+      "instrument": "AVAX_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "101792.0"
+    },
+    {
+      "instrument": "AVGO_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "9828.0"
+    },
+    {
+      "instrument": "AVNT_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "4109556.0"
+    },
+    {
+      "instrument": "AXS_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "900000.0"
+    },
+    {
+      "instrument": "AXTI_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "57400.0"
+    },
+    {
+      "instrument": "BABA_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "28368.0"
+    },
+    {
+      "instrument": "BARD_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "1876855.0"
+    },
+    {
+      "instrument": "BASED_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "227272727.0"
+    },
+    {
+      "instrument": "BBX_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.001",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "1290300.0"
+    },
+    {
+      "instrument": "BCH_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "20.0",
+      "max_position_size": "2537.0"
+    },
+    {
+      "instrument": "BERA_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "1555001.0"
+    },
+    {
+      "instrument": "BE_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "13333.0"
+    },
+    {
+      "instrument": "BLESS_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.000001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "101935919.0"
+    },
+    {
+      "instrument": "BMNR_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "200000.0"
+    },
+    {
+      "instrument": "BNB_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "1644.0"
+    },
+    {
+      "instrument": "BRKB_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "8000.0"
+    },
+    {
+      "instrument": "BTC_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.1",
+      "min_size": "0.001",
+      "min_notional": "100.0",
+      "max_position_size": "1000.0"
+    },
+    {
+      "instrument": "BX_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "26666.0"
+    },
+    {
+      "instrument": "BZ_USDT_Perp",
+      "asset_class": "COMMODITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "189307.0"
+    },
+    {
+      "instrument": "CBRS_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "13300.0"
+    },
+    {
+      "instrument": "CC_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "8000000.0"
+    },
+    {
+      "instrument": "CFX_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "19460301.0"
+    },
+    {
+      "instrument": "CL_USDT_Perp",
+      "asset_class": "COMMODITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "192307.0"
+    },
+    {
+      "instrument": "COAI_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "2845760.0"
+    },
+    {
+      "instrument": "COHR_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "10500.0"
+    },
+    {
+      "instrument": "COIN_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "23000.0"
+    },
+    {
+      "instrument": "COPPER_USDT_Perp",
+      "asset_class": "COMMODITY",
+      "tick_size": "0.001",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "6933280.0"
+    },
+    {
+      "instrument": "CRCL_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "266666.0"
+    },
+    {
+      "instrument": "CRDO_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "16000.0"
+    },
+    {
+      "instrument": "CRM_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "21000.0"
+    },
+    {
+      "instrument": "CRV_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "3530242.0"
+    },
+    {
+      "instrument": "CRWD_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "5880.0"
+    },
+    {
+      "instrument": "CRWV_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "40000.0"
+    },
+    {
+      "instrument": "CSCO_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "33890.0"
+    },
+    {
+      "instrument": "DELL_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "10000.0"
+    },
+    {
+      "instrument": "DIS_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "38460.0"
+    },
+    {
+      "instrument": "DOGE_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "9993338.0"
+    },
+    {
+      "instrument": "DOT_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "639751.0"
+    },
+    {
+      "instrument": "DRAM_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "400000.0"
+    },
+    {
+      "instrument": "EDGE_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "27397260.0"
+    },
+    {
+      "instrument": "EIGEN_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "2570257.0"
+    },
+    {
+      "instrument": "ENA_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "5095923.0"
+    },
+    {
+      "instrument": "ETH_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "20.0",
+      "max_position_size": "30000.0"
+    },
+    {
+      "instrument": "EWJ_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "24000.0"
+    },
+    {
+      "instrument": "EWT_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "20000.0"
+    },
+    {
+      "instrument": "EWY_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "15000.0"
+    },
+    {
+      "instrument": "EWZ_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "114285.0"
+    },
+    {
+      "instrument": "FARTCOIN_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "3878104.0"
+    },
+    {
+      "instrument": "FIL_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "939313.0"
+    },
+    {
+      "instrument": "FLNC_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "200000.0"
+    },
+    {
+      "instrument": "GIGGLE_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "15565.0"
+    },
+    {
+      "instrument": "GLW_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "20000.0"
+    },
+    {
+      "instrument": "GOOGL_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "13793.0"
+    },
+    {
+      "instrument": "GRVT_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "4400000.0"
+    },
+    {
+      "instrument": "GS_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "4000.0"
+    },
+    {
+      "instrument": "HANMI_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "23800.0"
+    },
+    {
+      "instrument": "HBAR_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "10484997.0"
+    },
+    {
+      "instrument": "HD_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "13333.0"
+    },
+    {
+      "instrument": "HOOD_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "54000.0"
+    },
+    {
+      "instrument": "HYPE_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.001",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "42830.0"
+    },
+    {
+      "instrument": "HYUNDAI_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "8000.0"
+    },
+    {
+      "instrument": "H_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "19610236.0"
+    },
+    {
+      "instrument": "IBM_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "13333.0"
+    },
+    {
+      "instrument": "ICP_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "396364.0"
+    },
+    {
+      "instrument": "INTC_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "200000.0"
+    },
+    {
+      "instrument": "IP_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "627353.0"
+    },
+    {
+      "instrument": "IREN_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "66666.0"
+    },
+    {
+      "instrument": "IWM_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "13600.0"
+    },
+    {
+      "instrument": "JPM_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "13333.0"
+    },
+    {
+      "instrument": "JUP_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "5918062.0"
+    },
+    {
+      "instrument": "KAIA_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "21000000.0"
+    },
+    {
+      "instrument": "KAITO_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "2246820.0"
+    },
+    {
+      "instrument": "KBONK_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.000001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "150182712.0"
+    },
+    {
+      "instrument": "KODEX200_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "50000.0"
+    },
+    {
+      "instrument": "KORU_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "150000.0"
+    },
+    {
+      "instrument": "KPEPE_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0000001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "310366296.0"
+    },
+    {
+      "instrument": "KSHIB_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.000001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "169971691.0"
+    },
+    {
+      "instrument": "KSTR_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "160000.0"
+    },
+    {
+      "instrument": "LA_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "3643430.0"
+    },
+    {
+      "instrument": "LDO_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "2313435.0"
+    },
+    {
+      "instrument": "LGELECTRONICS_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "23800.0"
+    },
+    {
+      "instrument": "LINEA_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.000001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "163573688.0"
+    },
+    {
+      "instrument": "LINK_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.001",
+      "min_size": "0.01",
+      "min_notional": "20.0",
+      "max_position_size": "103753.0"
+    },
+    {
+      "instrument": "LITE_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "4520.0"
+    },
+    {
+      "instrument": "LIT_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "530000.0"
+    },
+    {
+      "instrument": "LLY_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "3600.0"
+    },
+    {
+      "instrument": "LTC_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "20.0",
+      "max_position_size": "17491.0"
+    },
+    {
+      "instrument": "MEGA_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "3000000.0"
+    },
+    {
+      "instrument": "META_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "6734.0"
+    },
+    {
+      "instrument": "MINIMAX_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "100000.0"
+    },
+    {
+      "instrument": "MNT_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "1550125.0"
+    },
+    {
+      "instrument": "MON_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "49825888.0"
+    },
+    {
+      "instrument": "MOODENG_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "18681661.0"
+    },
+    {
+      "instrument": "MORPHO_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "500000.0"
+    },
+    {
+      "instrument": "MRNA_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "25000.0"
+    },
+    {
+      "instrument": "MRVL_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "23666.0"
+    },
+    {
+      "instrument": "MSFT_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "9478.0"
+    },
+    {
+      "instrument": "MSTR_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "200000.0"
+    },
+    {
+      "instrument": "MU_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "40000.0"
+    },
+    {
+      "instrument": "NATGAS_USDT_Perp",
+      "asset_class": "COMMODITY",
+      "tick_size": "0.001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "277777.0"
+    },
+    {
+      "instrument": "NAVER_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "23800.0"
+    },
+    {
+      "instrument": "NBIS_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "16000.0"
+    },
+    {
+      "instrument": "NEAR_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "803696.0"
+    },
+    {
+      "instrument": "NFLX_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "50000.0"
+    },
+    {
+      "instrument": "NOK_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "266666.0"
+    },
+    {
+      "instrument": "NOW_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "34780.0"
+    },
+    {
+      "instrument": "NVDA_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "88888.0"
+    },
+    {
+      "instrument": "NVO_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "80000.0"
+    },
+    {
+      "instrument": "ONDO_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "2956900.0"
+    },
+    {
+      "instrument": "ONDS_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.001",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "400000.0"
+    },
+    {
+      "instrument": "OPENAI_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "2630.0"
+    },
+    {
+      "instrument": "OP_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "4595588.0"
+    },
+    {
+      "instrument": "ORCL_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "21390.0"
+    },
+    {
+      "instrument": "PAXG_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "5.0",
+      "max_position_size": "358.0"
+    },
+    {
+      "instrument": "PAYP_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "174000.0"
+    },
+    {
+      "instrument": "PENDLE_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "560371.0"
+    },
+    {
+      "instrument": "PENGU_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.000001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "125428558.0"
+    },
+    {
+      "instrument": "PLTR_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "111111.0"
+    },
+    {
+      "instrument": "POL_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "11692997.0"
+    },
+    {
+      "instrument": "POPCAT_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "13882668.0"
+    },
+    {
+      "instrument": "PROVE_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "3100213.0"
+    },
+    {
+      "instrument": "PUMP_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.000001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "457680147.0"
+    },
+    {
+      "instrument": "QCOM_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "20000.0"
+    },
+    {
+      "instrument": "QNTX_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "21500.0"
+    },
+    {
+      "instrument": "QQQ_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "27322.0"
+    },
+    {
+      "instrument": "RESOLV_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "18755555.0"
+    },
+    {
+      "instrument": "RIVER_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "27000.0"
+    },
+    {
+      "instrument": "RKLB_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "30534.0"
+    },
+    {
+      "instrument": "SAHARA_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.000001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "37585836.0"
+    },
+    {
+      "instrument": "SAMSUNGEM_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "4000.0"
+    },
+    {
+      "instrument": "SAMSUNG_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "100000.0"
+    },
+    {
+      "instrument": "SEI_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "10713854.0"
+    },
+    {
+      "instrument": "SKHYNIX_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "34334.0"
+    },
+    {
+      "instrument": "SKHY_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "26000.0"
+    },
+    {
+      "instrument": "SMCI_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "100000.0"
+    },
+    {
+      "instrument": "SNDK_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "300000.0"
+    },
+    {
+      "instrument": "SOL_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "300000.0"
+    },
+    {
+      "instrument": "SOXL_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "266666.0"
+    },
+    {
+      "instrument": "SPACEX_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "70900.0"
+    },
+    {
+      "instrument": "SPCX_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "9615.0"
+    },
+    {
+      "instrument": "SPY_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "25700.0"
+    },
+    {
+      "instrument": "SQQQ_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "100000.0"
+    },
+    {
+      "instrument": "STRC_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "40000.0"
+    },
+    {
+      "instrument": "STRK_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "12005415.0"
+    },
+    {
+      "instrument": "STXX_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "3875.0"
+    },
+    {
+      "instrument": "SUI_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "901207.0"
+    },
+    {
+      "instrument": "TAO_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "5.0",
+      "max_position_size": "4977.0"
+    },
+    {
+      "instrument": "TON_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "921889.0"
+    },
+    {
+      "instrument": "TQQQ_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "57400.0"
+    },
+    {
+      "instrument": "TRUMP_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.001",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "246557.0"
+    },
+    {
+      "instrument": "TSLA_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "58800.0"
+    },
+    {
+      "instrument": "TSM_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "10968.0"
+    },
+    {
+      "instrument": "UBER_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "53333.0"
+    },
+    {
+      "instrument": "UNI_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "246002.0"
+    },
+    {
+      "instrument": "URNM_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "68965.0"
+    },
+    {
+      "instrument": "USAR_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "133000.0"
+    },
+    {
+      "instrument": "UVXY_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "160000.0"
+    },
+    {
+      "instrument": "VINE_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "48844026.0"
+    },
+    {
+      "instrument": "VIRTUAL_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "1540404.0"
+    },
+    {
+      "instrument": "V_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "12000.0"
+    },
+    {
+      "instrument": "WDC_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "7500.0"
+    },
+    {
+      "instrument": "WIF_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "3718394.0"
+    },
+    {
+      "instrument": "WLD_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "2342810.0"
+    },
+    {
+      "instrument": "WLFI_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "9342203.0"
+    },
+    {
+      "instrument": "WMT_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "30000.0"
+    },
+    {
+      "instrument": "W_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.000001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "34528547.0"
+    },
+    {
+      "instrument": "XAG_USDT_Perp",
+      "asset_class": "COMMODITY",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "5.0",
+      "max_position_size": "1250000.0"
+    },
+    {
+      "instrument": "XAUT_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "5.0",
+      "max_position_size": "900.0"
+    },
+    {
+      "instrument": "XAU_USDT_Perp",
+      "asset_class": "COMMODITY",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "5.0",
+      "max_position_size": "18500.0"
+    },
+    {
+      "instrument": "XLE_USDT_Perp",
+      "asset_class": "EQUITY",
+      "tick_size": "0.01",
+      "min_size": "0.01",
+      "min_notional": "5.0",
+      "max_position_size": "71428.0"
+    },
+    {
+      "instrument": "XLM_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "5887025.0"
+    },
+    {
+      "instrument": "XMR_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "5.0",
+      "max_position_size": "2100.0"
+    },
+    {
+      "instrument": "XPD_USDT_Perp",
+      "asset_class": "COMMODITY",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "5.0",
+      "max_position_size": "24920.0"
+    },
+    {
+      "instrument": "XPL_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "7638344.0"
+    },
+    {
+      "instrument": "XPT_USDT_Perp",
+      "asset_class": "COMMODITY",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "5.0",
+      "max_position_size": "19296.0"
+    },
+    {
+      "instrument": "XRP_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "688377.0"
+    },
+    {
+      "instrument": "ZEC_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.01",
+      "min_size": "0.001",
+      "min_notional": "5.0",
+      "max_position_size": "4180.0"
+    },
+    {
+      "instrument": "ZEN_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.001",
+      "min_size": "0.1",
+      "min_notional": "5.0",
+      "max_position_size": "158815.0"
+    },
+    {
+      "instrument": "ZK_USDT_Perp",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.000001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "39733108.0"
+    },
+    {
+      "instrument": "BZ_USDC_SFP",
+      "asset_class": "COMMODITY_CME",
+      "tick_size": "0.001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "980000.0"
+    },
+    {
+      "instrument": "CL_USDC_SFP",
+      "asset_class": "COMMODITY_CME",
+      "tick_size": "0.001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "1070000.0"
+    },
+    {
+      "instrument": "NATGAS_USDC_SFP",
+      "asset_class": "COMMODITY_CME",
+      "tick_size": "0.001",
+      "min_size": "10.0",
+      "min_notional": "5.0",
+      "max_position_size": "27900000.0"
+    },
+    {
+      "instrument": "XAG_USDC_SFP",
+      "asset_class": "COMMODITY_CME",
+      "tick_size": "0.001",
+      "min_size": "50.0",
+      "min_notional": "5.0",
+      "max_position_size": "1780000.0"
+    },
+    {
+      "instrument": "XAU_USDC_SFP",
+      "asset_class": "COMMODITY_CME",
+      "tick_size": "0.01",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "24000.0"
+    },
+    {
+      "instrument": "XPD_USDC_SFP",
+      "asset_class": "COMMODITY_CME",
+      "tick_size": "0.01",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "90000.0"
+    },
+    {
+      "instrument": "XPT_USDC_SFP",
+      "asset_class": "COMMODITY_CME",
+      "tick_size": "0.01",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": "62000.0"
+    },
+    {
+      "instrument": "GRVT_USDT_SpotSwap",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.0001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": null
+    },
+    {
+      "instrument": "USDC_USDT_SpotSwap",
+      "asset_class": "CRYPTO",
+      "tick_size": "0.00001",
+      "min_size": "1.0",
+      "min_notional": "5.0",
+      "max_position_size": null
+    }
+  ]
+}

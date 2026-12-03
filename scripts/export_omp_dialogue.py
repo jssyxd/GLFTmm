@@ -50,6 +50,7 @@ _IPV6 = re.compile(r"\b([0-9a-fA-F]{1,4}):([0-9a-fA-F]{1,4}:[0-9a-fA-F:]{4,})\b"
 _EMAIL = re.compile(r"\b([A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]*@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b")
 _SSH_CRED = re.compile(
     r"(?<![\w:/])([A-Za-z0-9._\-]{1,32})@([A-Za-z0-9*\-]+(?:\.[A-Za-z0-9*\-]+)+|(?:\d{1,3}\.\*){3})")
+_CLOUD_TOKEN = re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|KGAT_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,})\b")
 _LONG_TOKEN = re.compile(r"\b(?:sk|pk|rk)[-_][A-Za-z0-9]{16,}\b")
 
 
@@ -80,6 +81,7 @@ def mask_secrets(text: str) -> str:
     text = _SSH_CRED.sub(lambda m: f"{m.group(1)}@{m.group(2)[:4] + '***'}", text)
     text = _BEARER.sub(lambda m: f"{m.group(1)} " + _mask_middle(m.group(2), 3, 2), text)
     text = _ENV_SECRET.sub(lambda m: m.group(1) + m.group(2) + _mask_middle(m.group(3), 3, 2) + m.group(2), text)
+    text = _CLOUD_TOKEN.sub(lambda m: _mask_middle(m.group(0), 4, 2), text)
     text = _LONG_TOKEN.sub(lambda m: m.group(0)[:3] + "*" * 12, text)
     return text
 

@@ -49,6 +49,10 @@ class Verdict:
     trained: bool = False
     usable: bool = False
     horizons: tuple[int, ...] = ()
+    allow_buy: bool = False
+    allow_sell: bool = False
+    threshold_up: float | None = None
+    threshold_down: float | None = None
 
 
 @dataclass
@@ -78,22 +82,41 @@ class Cell:
         )
 
     @property
-    def threshold(self) -> float | None:
-        """The probability above which the model says the price moves.
-
-        The direction cell carries one threshold per direction, and the tighter of
-        the two is the one that has to be cleared, because a quote is not worth
-        making if either side says the move is likely.
-        """
+    def thresholds(self) -> dict[str, float]:
+        """The per-side probability thresholds written by the trainer."""
         models = self.metrics.get("models") or {}
-        thresholds = [
-            float(model["threshold"])
-            for model in models.values()
-            if isinstance(model, dict) and model.get("threshold") is not None
-        ]
-        if not thresholds:
-            return None
-        return max(thresholds)
+        out: dict[str, float] = {}
+        for target, model in models.items():
+            if isinstance(model, dict) and model.get("threshold") is not None:
+                out[str(target)] = float(model["threshold"])
+        return out
+
+    @property
+    def usable_sides(self) -> dict[str, bool]:
+        """Per-side verdicts; `run_mm` gates each side independently.
+
+        Artifacts written before per-side verdicts only carry the cell-level
+        `usable` (the AND of both sides) and per-model thresholds.  When a model
+        has no explicit flag, fall back to the cell flag so an old "usable"
+        artifact keeps quoting instead of silently turning into a full stop.
+        """
+        sides = self.metrics.get("usable_sides")
+        if isinstance(sides, dict):
+            return {str(k): bool(v) for k, v in sides.items()}
+        models = self.metrics.get("models") or {}
+        out: dict[str, bool] = {}
+        for t, m in models.items():
+            if isinstance(m, dict) and "usable" in m:
+                out[str(t)] = bool(m["usable"])
+            else:
+                out[str(t)] = bool(self.usable)
+        return out
+
+    @property
+    def threshold(self) -> float | None:
+        """Largest side threshold, kept for older callers."""
+        ts = self.thresholds
+        return max(ts.values()) if ts else None
 
 
 @dataclass
@@ -179,25 +202,29 @@ class MatrixGate:
                 horizons=horizons,
             )
 
-        if not cell.usable:
+        sides = cell.usable_sides
+        allow_buy = bool(sides.get("y_down", False))
+        allow_sell = bool(sides.get("y_up", False))
+        if not (allow_buy or allow_sell):
             return Verdict(
-                False,
-                state,
-                f"{symbol} {state} {DIRECTION} was trained but does not clear its own gate, so it may not be quoted",
-                k_bps=cell.k_bps,
-                trained=True,
-                horizons=horizons,
+                False, state,
+                f"{symbol} {state} {DIRECTION} was trained but does not clear its own gate (buy=no, sell=no)",
+                k_bps=cell.k_bps, trained=True, horizons=horizons,
+                threshold_up=cell.thresholds.get("y_up"),
+                threshold_down=cell.thresholds.get("y_down"),
             )
-
+        # The two-sided verdict needs both models; a one-sided cell is answered
+        # by verdict_for_side, which is what a per-side gate should call.
+        quote = allow_buy and allow_sell
         return Verdict(
-            True,
-            state,
-            f"{symbol} {state} {DIRECTION} is trained and usable",
-            threshold=cell.threshold,
-            k_bps=cell.k_bps,
-            trained=True,
-            usable=True,
-            horizons=horizons,
+            quote, state,
+            f"{symbol} {state} {DIRECTION}: buy={'yes' if allow_buy else 'no'} "
+            f"sell={'yes' if allow_sell else 'no'}",
+            threshold=cell.threshold, k_bps=cell.k_bps, trained=True,
+            usable=quote, horizons=horizons,
+            allow_buy=allow_buy, allow_sell=allow_sell,
+            threshold_up=cell.thresholds.get("y_up"),
+            threshold_down=cell.thresholds.get("y_down"),
         )
 
     def verdict_for_side(self, symbol: str, ts_ms: int, side: str) -> Verdict:

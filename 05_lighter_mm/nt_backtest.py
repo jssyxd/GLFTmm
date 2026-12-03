@@ -247,8 +247,8 @@ def make_strategy(N, cfg: dict):
 
             q = P.quote_pair(self.p, mid, self._inv_usd(mid), self.p.sigma_1s_bps,
                              0.0, 0.0, sess.spread_mult, bb, ba)
-            self._manage("buy", q["bid"], q["size"], mid, ts_ms)
-            self._manage("sell", q["ask"], q["size"], mid, ts_ms)
+            self._manage("buy", q["bid"], q["size_bid"], mid, ts_ms)
+            self._manage("sell", q["ask"], q["size_ask"], mid, ts_ms)
 
         def _inv_usd(self, mid: float) -> float:
             return float(self.portfolio.net_position(self.iid)) * mid
@@ -270,7 +270,7 @@ def make_strategy(N, cfg: dict):
                 return
             if st["order"] is not None and st["order"].is_closed:
                 st["order"] = None
-            if self._blocked(leg, mid):
+            if self._blocked(leg, mid, px, size):
                 return
             if ts_ms - st["ts"] < self.requote_ms:
                 return
@@ -286,9 +286,16 @@ def make_strategy(N, cfg: dict):
             self.counters["placed"] += 1
             self.submit_order(o)
 
-        def _blocked(self, leg: str, mid: float) -> bool:
-            inv = self._inv_usd(mid)
-            return inv >= self.p.q_max_usd if leg == "buy" else inv <= -self.p.q_max_usd
+        def _blocked(self, leg: str, mid: float, px: float, size: float) -> bool:
+            """Is this side blocked by the inventory box?
+
+            Same rule as the live loop (params.inventory_allows): the box is
+            checked on the position after the fill, and the reducing side is
+            never blocked.  A short beyond the box must still be buyable back.
+            """
+            side = "buy" if leg == "buy" else "sell"
+            return not P.inventory_allows(self.p, self._inv_usd(mid), self.p.q_max_usd,
+                                          size, px, side)
 
         def _cancel_all(self):
             for leg, st in self._legs.items():
@@ -299,8 +306,9 @@ def make_strategy(N, cfg: dict):
                     self.counters["cancels"] += 1
 
         def _market(self, side, mid: float, ts_ms: int):
-            size = max(self.p.min_base, round(self.p.max_order_usd / max(mid, 1e-9),
-                                              self.p.size_decimals))
+            # same sizing rule as the maker path: venue notional floor + base floor,
+            # rounded UP onto the venue's size grid (params.size_for_notional)
+            size = P.size_for_notional(self.p, mid, self.p.max_order_usd)
             o = self.order_factory.market(
                 instrument_id=self.iid, order_side=side,
                 quantity=Quantity.from_str(format(size, f".{self.p.size_decimals}f")),

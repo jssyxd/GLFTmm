@@ -1,17 +1,20 @@
 [Unit]
-Description=Lighter MM live cycle rh:QQQ->NVDA->INTC (one symbol at a time, 15 min each)
+Description=Lighter MM live cycle over the tier-A markets + INTC (one symbol at a time)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/lighter-mm
-EnvironmentFile=/root/.lighter-rh.env
+# the cycle sources the per-venue credential file itself (rh and mainnet are
+# different accounts), so no EnvironmentFile here
 Environment=LEG_MIN=15
 ExecStart=/bin/bash 05_lighter_mm/live_cycle.sh
 Restart=always
 RestartSec=30
-ExecStopPost=/bin/bash -lc '/root/.local/bin/uv run --quiet --with lighter-sdk python 05_lighter_mm/flat.py rh QQQ,NVDA,INTC'
+# whatever the stop reason, no inventory may survive: flatten every market the
+# cycle trades, on both venues
+ExecStopPost=/bin/bash -lc 'for v in rh mainnet; do /root/.local/bin/uv run --quiet --with lighter-sdk python 05_lighter_mm/flat.py $v CRWV,NVDA,XAG,INTC,VARIATIONAL; done'
 TimeoutStopSec=60
 MemoryMax=450M
 StandardOutput=append:/opt/lighter-mm/data/live/cycle_service.log

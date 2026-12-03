@@ -36,6 +36,7 @@ import urllib.request
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Iterable
+from urllib.parse import quote
 
 VENUES = {
     "rh": {
@@ -127,7 +128,10 @@ class Rest:
     def get(self, path: str, **params: Any) -> Any:
         url = f"{self.base}/api/v1/{path}"
         if params:
-            qs = "&".join(f"{k}={v}" for k, v in params.items() if v is not None)
+            # quote() every value: the signed auth token is base64url-ish and
+            # contains '+', '/' and '=', which would otherwise corrupt the URL.
+            qs = "&".join(f"{k}={quote(str(v), safe='')}"
+                          for k, v in params.items() if v is not None)
             url = f"{url}?{qs}"
         last = None
         for attempt in range(4):
@@ -194,6 +198,28 @@ class Rest:
         if limit > 100:
             raise ValueError("recentTrades caps at limit=100 (verified)")
         return self.get("recentTrades", market_id=market_id, limit=limit).get("trades", [])
+
+    # ---- authenticated account order history ---------------------------
+    # The venue's own order records are the only source of TRUE per-fill
+    # economics: the account endpoint returns positions, and inferring fills from
+    # net position changes loses every round trip that opened and closed inside
+    # one poll window (measured: 20% of all fills, 58% on INTC).
+    #
+    # Probe results (2026-12-01, RH chain, signed auth token):
+    #   GET /api/v1/accountActiveOrders?account_index=N   -> 200, orders[]
+    #   GET /api/v1/accountInactiveOrders?account_index=N&limit=100 -> 200
+    #       (the last 1K inactive orders, i.e. the last 24 h)
+    #   GET /api/v1/accountOrders   -> 400 invalid param
+    # The parameter is `account_index`; `by=index&value=` is not accepted.
+    # Each order carries price, filled_base_amount, filled_quote_amount,
+    # status and timestamp, which is everything a fill record needs.
+
+    def account_orders(self, account_index: int, auth: str, limit: int = 100,
+                       active: bool = False) -> list[dict]:
+        """Our own order records (active or recently inactive), newest first."""
+        path = "accountActiveOrders" if active else "accountInactiveOrders"
+        data = self.get(path, account_index=account_index, limit=limit, auth=auth)
+        return data.get("orders") or []
 
 
 def load_registry(venue: str, rest: Rest | None = None) -> dict[str, Market]:

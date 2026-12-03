@@ -7,6 +7,15 @@
 
 ---
 
+## 2026-12-02 GRVT matrix 训练修复（shard / 三段切分 / 单边门控）
+
+- `05_lighter_mm/features.py`：tick 优先取 `price_decimals`，无参时才从 tape 的重复价差推断；`k_mode=rate` 按目标正例率从实际 5 s 变动分布反推 k，并保留 1.5×tick 下限。
+- `05_lighter_mm/trainer.py` / `toxicity.py`：70/30 改为 train/val/test（70/15/15），train 与 val 之间按标签 horizon 加 embargo；早停和阈值选择都在 val 上，test 只报告一次。LightGBM 改用原生 `lgb.train`，去掉 scikit-learn 依赖。
+- `05_lighter_mm/model_matrix.py`：新增 `--backend/--k-mode/--shard-index/--shard-count/--min-rows-tox/...`；每完成一个品种就重写 venue `matrix.json`；direction 导出 `usable_sides`，cell 级 `usable` = 任一边可用。
+- `05_lighter_mm/matrix_gate.py`：`Verdict` 增加 `allow_buy/allow_sell/threshold_up/threshold_down`，与 `run_mm` 的单边门控语义一致；旧产物无 `usable_sides` 时回退到 cell 级 `usable`。
+- `05_lighter_mm/merge_matrix.py`：把分片产出的 per-symbol `matrix.json` 合并成 venue 索引。
+- `kaggle_pipeline/grvt_shards/push_grvt_shards.py`：打包 `grvt-mm-code-v3` 并按 `i::N` 推送 N 个 kernel；子进程 stdout 实时流式输出。
+
 ## 🚨 背景与触发原因
 
 在 `xyz:SNDK` 实盘运行 2.33 小时（累计成交 247 笔真实流水）的深度穿透复盘中，发现前两小时在震荡行情中斩获 63%+ 稳健胜率，但在第三小时遭遇知情交易者大单下砸时发生回撤。  

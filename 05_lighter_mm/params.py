@@ -41,8 +41,27 @@ LATENCY_MS_BY_PROFILE: dict[str, dict[str, int]] = {
 }
 DEFAULT_PROFILE = {"rh": "rh-standard", "mainnet": "mainnet-standard"}
 
+# Set by the CLI (--profile).  The account tier is a property of the ACCOUNT, not
+# of the venue: an account on the RH chain that has bought the Premium tier gets
+# 0 ms maker/cancel on that chain, while a mainnet Standard account keeps the
+# 300 ms cancel delay.  Selecting the profile must therefore be possible per
+# run, and it must reach every consumer of the latency table (the pricing
+# kernel, the cancel-delay timer in run_mm, the screener's hurdle).
+_PROFILE_OVERRIDE: str | None = None
+
+
+def set_profile_override(profile: str | None) -> None:
+    """Force the latency profile for this run (None = per-venue default)."""
+    global _PROFILE_OVERRIDE
+    if profile is not None and profile not in LATENCY_MS_BY_PROFILE:
+        raise ValueError(f"unknown latency profile {profile!r}; "
+                         f"known: {sorted(LATENCY_MS_BY_PROFILE)}")
+    _PROFILE_OVERRIDE = profile
+
 
 def profile_of(venue: str) -> str:
+    if _PROFILE_OVERRIDE is not None:
+        return _PROFILE_OVERRIDE
     return DEFAULT_PROFILE.get(venue, "rh-standard")
 
 
@@ -87,6 +106,17 @@ class SymbolParams:
     def tick(self) -> float:
         return 10.0 ** (-self.price_decimals)
 
+    @property
+    def size_step(self) -> float:
+        """The quantum the venue accepts for order size.
+
+        Lighter: sizes are integers in units of 10^-size_decimals, so the step
+        is that quantum and `min_base` is a separate floor on top of it.
+        GRVT: the same integer grid (`base_decimals`, 9 for RWA perps), and
+        `min_size` is both a floor and the grain (error 2065 InvalidContractGrainSize).
+        """
+        return 10.0 ** (-self.size_decimals)
+
     def round_price(self, px: float, side: str) -> float:
         q = round(px, self.price_decimals)
         if side == "bid":
@@ -95,6 +125,113 @@ class SymbolParams:
 
     def round_size(self, sz: float) -> float:
         return round(sz, self.size_decimals)
+
+
+# --------------------------------------------------------------- order sizing
+def size_for_notional(p: SymbolParams, price: float, target_usd: float) -> float:
+    """Base-unit size for an order of `target_usd` at `price`, on the venue grid.
+
+    The venue checks the order's NOTIONAL against its minimum, and it computes
+    that notional from the order's own limit price, not from the mark.  So a
+    size derived from the mid can be rejected even when the mid-based notional
+    looks fine: Lighter rejects with `21706 invalid order base or quote amount`
+    (observed 9.98 vs a $10.00 minimum) and GRVT with `2066 NotionalBelowMinimum`
+    ("try again with a higher price or size").
+
+    Two floors bind, and they bind in this order:
+
+      1. notional floor  size * price >= p.min_quote_usd
+      2. base floor      size >= p.min_base
+
+    The size is then rounded UP onto the venue's integer grid, because rounding
+    down is what lands just under the notional floor.  Rounding up can only make
+    the order bigger than requested, never smaller than the venue allows.
+
+    `price` must be the price the order will actually rest at.  For a two-sided
+    quote that differs per side, so the caller passes the side it is sizing.
+    """
+    if price <= 0:
+        return 0.0
+    notional = max(target_usd, p.min_quote_usd)
+    size = notional / price
+    if size < p.min_base:
+        size = p.min_base
+    step = p.size_step
+    return math.ceil(size / step) * step
+
+
+def min_order_notional_usd(p: SymbolParams, price: float) -> float:
+    """The smallest notional the venue will accept for one order at `price`.
+
+    This is the floor that decides whether an account can be traded at all:
+    at Lighter's $10 minimum a $20 account cannot hold a position smaller than
+    half its equity; GRVT's $5 minimum halves that.  The base floor counts too
+    when it is the binding one (a $30 stock with a 0.01 minimum size is $0.30,
+    but a $1,500-per-contract name with a 1-contract minimum is $1,500).
+    """
+    if price <= 0:
+        return p.min_quote_usd
+    return max(p.min_quote_usd, p.min_base * price)
+
+
+def inventory_allows(p: SymbolParams, inv_usd: float, q_max_usd: float,
+                     size: float, price: float, side: str) -> bool:
+    """May we rest an order of `size` units at `price` on `side`, at `inv_usd`?
+
+    The box is checked on the position AFTER the fill, not before.  The old
+    check (`inv_usd < q_max_usd`) let the box be breached by the very order it
+    authorised: at $10.5 of order size against a $10.5 cap, a flat book passes
+    the check and the fill lands at $10.5, and the next check passes again with
+    the book at $10.5.  The box has to be evaluated against where the fill
+    leaves us, which is the only way "one position = at most q_max" means
+    anything.
+
+    The reducing side is never blocked: a position that cannot be shrunk is a
+    position the bot is stuck with (the deadlock that pinned rh:INTC for 9.6
+    hours, SOP-04 invariant 10).
+
+    The tolerance is exactly one size-grid step of notional, which is the
+    bound on how far rounding the size UP can overshoot the configured target.
+    Without it, a cap equal to the order size would be unreachable in practice
+    (10.5 rounds to 10.5048) and the bot would silently never quote.
+    """
+    order_usd = size * price
+    tol = p.size_step * price
+    if side == "buy":
+        return inv_usd + order_usd <= q_max_usd + tol + 1e-9
+    return inv_usd - order_usd >= -q_max_usd - tol - 1e-9
+
+
+def validate_sizing(p: SymbolParams, ref_price: float) -> list[str]:
+    """Problems that make this symbol's sizing configuration unworkable.
+
+    Checked at startup, not discovered by a live rejection:
+
+    * `max_order_usd` below the venue's minimum order notional: the venue
+      raises the order to its minimum anyway (GRVT error 2066) or rejects it
+      (Lighter 21706), so the configured size is a fiction.
+    * `q_max_usd` below one minimum order: the box cannot hold even a single
+      fill, so the bot either never quotes or breaches the box on the first
+      fill.  On Lighter the $10 minimum against a $20 account is exactly this
+      case; GRVT's $5 minimum is what makes a $20 account workable.
+    """
+    problems: list[str] = []
+    if ref_price <= 0:
+        return problems
+    floor = min_order_notional_usd(p, ref_price)
+    if p.max_order_usd < floor - 1e-9:
+        problems.append(
+            f"max_order_usd {p.max_order_usd:.2f} < venue minimum order ${floor:.2f} "
+            f"(min_quote {p.min_quote_usd:.2f}, min_base {p.min_base} @ ${ref_price:.4f})")
+    if p.q_max_usd < floor - 1e-9:
+        problems.append(
+            f"q_max_usd {p.q_max_usd:.2f} < venue minimum order ${floor:.2f}: "
+            f"the box cannot hold one fill")
+    elif p.q_max_usd < p.max_order_usd - 1e-9:
+        problems.append(
+            f"q_max_usd {p.q_max_usd:.2f} < max_order_usd {p.max_order_usd:.2f}: "
+            f"a single fill would breach the box")
+    return problems
 
 
 # --------------------------------------------------------------- calibration
@@ -271,16 +408,12 @@ def quote_pair(p: SymbolParams, mid: float, inv_usd: float, sigma_1s_bps: float,
     ask_px = p.round_price(ask_px, "ask")
     if bid_px >= ask_px:
         bid_px = p.round_price(ask_px - p.tick, "bid")
-    # the venue rejects orders whose notional is below min_quote_amount, and rounding the
-    # size down can land just under it (observed 9.98 vs 10.00 -> code 21706)
-    notional = max(p.max_order_usd, p.min_quote_usd * 1.05, 10.0)
-    if mid:
-        raw = notional / mid
-        q = 10 ** p.size_decimals
-        size = math.ceil(raw * q) / q
-    else:
-        size = 0.0
-    if size < p.min_base:
-        size = p.min_base
-    return {"bid": bid_px, "ask": ask_px, "size": size, "mid": mid, "half_bps": half,
-            "skew_bps": skew, "debug": dbg, "notional_usd": size * mid}
+    # Each side rests at its own limit price, and the venue validates the
+    # notional at THAT price, so the two sides need different sizes when the
+    # minimum binds.  Sizing on the mid (or sharing one size across both
+    # sides) is what produced Lighter's "9.98 vs 10.00 -> 21706" rejection.
+    size_bid = size_for_notional(p, bid_px, p.max_order_usd)
+    size_ask = size_for_notional(p, ask_px, p.max_order_usd)
+    return {"bid": bid_px, "ask": ask_px, "size_bid": size_bid, "size_ask": size_ask,
+            "mid": mid, "half_bps": half, "skew_bps": skew, "debug": dbg,
+            "notional_usd_bid": size_bid * bid_px, "notional_usd_ask": size_ask * ask_px}

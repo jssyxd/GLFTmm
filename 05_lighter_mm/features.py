@@ -41,13 +41,61 @@ except ImportError:  # pragma: no cover
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import regime as regime_mod  # noqa: E402
+import book_replay as BR  # noqa: E402
 from book_replay import book_files, iter_books  # noqa: E402
 
 EPS = 1e-9
 
 
 # --------------------------------------------------------------------------- IO
+BOOK_COLUMNS = ["ts", "bb", "bsz", "ba", "asz", "bid5", "ask5", "bid5px", "ask5px"]
+
+
+def frames_from_books(books) -> pd.DataFrame:
+    """Top-of-book frame from (ts, b, a) triples — replay rows or parquet columns.
+
+    Same columns and same dedup as the JSONL path, so a caller cannot tell which
+    source produced the frame.
+    """
+    rows = []
+    for ts, b, a in books:
+        rows.append(top_of_book_row(ts, b, a))
+    return frames_from_rows(rows)
+
+
+def top_of_book_row(ts, b, a) -> tuple:
+    """One BOOK_COLUMNS row from a replayed book."""
+    return (int(ts), b[0][0], b[0][1], a[0][0], a[0][1],
+            sum(p * s for p, s in b[:5]), sum(p * s for p, s in a[:5]),
+            b[min(4, len(b) - 1)][0], a[min(4, len(a) - 1)][0])
+
+
+def frames_from_rows(rows: list[tuple]) -> pd.DataFrame:
+    """Sort/dedup a list of BOOK_COLUMNS rows (the frame every consumer gets)."""
+    df = pd.DataFrame(rows, columns=BOOK_COLUMNS)
+    if not df.empty:
+        df.sort_values("ts", inplace=True, kind="mergesort")
+        df.drop_duplicates(subset=["ts"], inplace=True, keep="last")
+        df.reset_index(drop=True, inplace=True)
+    return df
+
+
 def load_recording(root: str, venue: str, symbol: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Top-of-book + trades for one market, from parquet if the tree has it.
+
+    scripts/build_live_dataset.py writes books_<venue>_<sym>.parquet (ts, b, a —
+    the replay rows) and trades_<venue>_<sym>.parquet next to the tape.  A caller
+    pointed at that directory reads one columnar file per symbol instead of
+    replaying every JSONL frame and gets the same frames as the recording path.
+    """
+    bpath, tpath = BR.parquet_frames(root, venue, symbol)
+    if bpath:
+        bdf = pd.read_parquet(bpath, columns=BOOK_COLUMNS)
+        if tpath and os.path.exists(tpath):
+            tdf = pd.read_parquet(tpath, columns=["ts", "px", "sz", "usd", "side"])
+        else:
+            tdf = pd.DataFrame(columns=["ts", "px", "sz", "usd", "side"])
+        return bdf, tdf
     d = os.path.join(root, venue, symbol.replace("/", "_"))
     books = []
     for r in iter_books(book_files(root, venue, symbol)):
@@ -60,13 +108,20 @@ def load_recording(root: str, venue: str, symbol: str) -> tuple[pd.DataFrame, pd
         for line in open(f, encoding="utf-8"):
             r = json.loads(line)
             trades.append((r["ts"], r["p"], r["s"], r["usd"], r["side"]))
-    bdf = pd.DataFrame(books, columns=["ts", "bb", "bsz", "ba", "asz", "bid5", "ask5", "bid5px", "ask5px"])
+    bdf = pd.DataFrame(books, columns=BOOK_COLUMNS)
     tdf = pd.DataFrame(trades, columns=["ts", "px", "sz", "usd", "side"])
-    for df in (bdf, tdf):
-        if not df.empty:
-            df.sort_values("ts", inplace=True, kind="mergesort")
-            df.drop_duplicates(subset=["ts"], inplace=True, keep="last")
-            df.reset_index(drop=True, inplace=True)
+    # books collapse to one row per stamp (the frame is indexed by ts); trades do
+    # NOT: several prints can share a millisecond, and dropping them halves the
+    # recorded flow (rh:CRWV 5,525 -> 2,749 prints), which understates every
+    # trade-count feature and every markout sample built from this frame
+    if not bdf.empty:
+        bdf.sort_values("ts", inplace=True, kind="mergesort")
+        bdf.drop_duplicates(subset=["ts"], inplace=True, keep="last")
+        bdf.reset_index(drop=True, inplace=True)
+    if not tdf.empty:
+        tdf.sort_values("ts", inplace=True, kind="mergesort")
+        tdf.drop_duplicates(inplace=True, keep="last")
+        tdf.reset_index(drop=True, inplace=True)
     return bdf, tdf
 
 
@@ -115,7 +170,9 @@ def _realized_vol(book: pd.DataFrame, grid_ts: np.ndarray, window_ms: int) -> np
 
 
 def build(bdf, tdf, symbol: str,
-          grid_ms: int = 0, horizon_s: float = 5.0, k_bps: float = 1.5):
+          grid_ms: int = 0, horizon_s: float = 5.0, k_bps: float = 1.5,
+          k_mode: str = "fixed", target_pos_rate: float = 0.10,
+          tick_bps: float = 0.0):
     if pd is None:
         raise RuntimeError("build() needs pandas: uv run --with pandas --with numpy ...")
     if bdf.empty:
@@ -201,14 +258,21 @@ def build(bdf, tdf, symbol: str,
     g["fmax_bps"] = (fmax / mv - 1.0) * 1e4
     g["fmin_bps"] = (fmin / mv - 1.0) * 1e4
     g["fut_ret_bps"] = (fwd_mid / mv - 1.0) * 1e4
-    g["y_up"] = (g["fmax_bps"] >= k_bps).astype(np.int8)
-    g["y_down"] = (g["fmin_bps"] <= -k_bps).astype(np.int8)
-
-    g.attrs["k_bps"] = k_bps
     warm_ms = 60_000
     g = g[g["ts"] >= t0 + warm_ms]
-    g = g[g["fut_ret_bps"].notna()]
-    return g.reset_index(drop=True)
+    g = g[g["fut_ret_bps"].notna()].reset_index(drop=True)
+    if k_mode == "rate" and len(g):
+        # Both sides get the same k: the larger of the two (1-r) quantiles makes
+        # the realized positive rate at most r on each side. Never below the tick
+        # floor, otherwise a single tick move is the label.
+        r = min(max(float(target_pos_rate), 0.001), 0.50)
+        up_q = float(np.nanquantile(g["fmax_bps"].to_numpy(), 1.0 - r))
+        dn_q = float(np.nanquantile(-g["fmin_bps"].to_numpy(), 1.0 - r))
+        k_bps = round(max(up_q, dn_q, 1.5 * tick_bps, 1e-9), 4)
+    g["y_up"] = (g["fmax_bps"] >= k_bps).astype(np.int8)
+    g["y_down"] = (g["fmin_bps"] <= -k_bps).astype(np.int8)
+    g.attrs["k_bps"] = k_bps
+    return g
 
 
 FEATURES = [
@@ -234,32 +298,59 @@ def build_dataset(bdf, tdf, symbol: str, **kw) -> pd.DataFrame:
     of a symbol, so a second pass over it dominates the run.
     """
     if bdf.empty:
+        for k in ("tick", "k_mode", "target_pos_rate"):
+            kw.pop(k, None)
         return build(bdf, tdf, symbol, **kw)
     # k must clear the venue's price grid, otherwise a single tick move trips the
     # label and the positive rate saturates near 1.0 (observed on INTC: 1 tick =
     # 1.9 bps > k=1.5).
     mid = float(bdf["bb"].iloc[-1] + bdf["ba"].iloc[-1]) / 2.0
-    tick = _infer_tick(bdf)
+    tick = _infer_tick(bdf, kw.pop("tick", None))
     tick_bps = tick / mid * 1e4 if mid else 0.0
+    k_mode = kw.pop("k_mode", "fixed")
+    target_pos_rate = float(kw.pop("target_pos_rate", 0.10))
     want = float(kw.get("k_bps", 0.0))
-    if want <= 0:
-        # "auto": a move must be worth at least three grid steps to count as toxic.
-        # Below that the label fires on ordinary tick noise and saturates (observed:
-        # base rate 0.92 on XAG with k=1.5 bps while one tick is 2.5 bps).
-        kw["k_bps"] = round(max(3.0 * tick_bps, 3.0), 3)
+    kw["tick_bps"] = tick_bps
+    if k_mode == "rate":
+        # The caller wants a chosen label frequency; build() picks k from the
+        # realized move distribution and still honours the tick floor.
+        kw["k_bps"] = 0.0
+        kw["k_mode"] = "rate"
+        kw["target_pos_rate"] = target_pos_rate
     else:
-        kw["k_bps"] = max(want, 1.5 * tick_bps)
+        kw["k_mode"] = "fixed"
+        if want <= 0:
+            # "auto": a move must be worth at least three grid steps to count as
+            # toxic. Below that the label fires on ordinary tick noise and
+            # saturates (observed: base rate 0.92 on XAG with k=1.5 bps while one
+            # tick is 2.5 bps).
+            kw["k_bps"] = round(max(3.0 * tick_bps, 3.0), 3)
+        else:
+            kw["k_bps"] = max(want, 1.5 * tick_bps)
     out = build(bdf, tdf, symbol, **kw)
-    out.attrs["k_bps"] = kw["k_bps"]
+    out.attrs["k_bps"] = float(getattr(out, "attrs", {}).get("k_bps", kw["k_bps"]))
     out.attrs["tick_bps"] = tick_bps
     return out
 
 
-def _infer_tick(bdf) -> float:
-    """Smallest positive gap between distinct best-bid prices = venue tick."""
+def _infer_tick(bdf, tick: float | None = None) -> float:
+    """Venue tick: explicit when known, else a gap that actually recurs.
+
+    The old heuristic was the single smallest gap over the whole tape. One
+    anomalous quote (a 0.001 improvement on a 0.01 grid) then shrinks the tick
+    and understates k, which saturates the label. Requiring the gap to appear at
+    least three times makes the estimate robust to a stray print.
+    """
+    if tick and tick > 0:
+        return float(tick)
     prices = sorted(set(round(float(x), 8) for x in bdf["bb"].tolist()))
-    gaps = [b - a for a, b in zip(prices, prices[1:]) if b > a]
-    return min(gaps) if gaps else 0.01
+    gaps = [round(b - a, 8) for a, b in zip(prices, prices[1:]) if b > a]
+    if not gaps:
+        return 0.01
+    from collections import Counter
+    counts = Counter(gaps)
+    repeated = [g for g, c in counts.items() if c >= 3]
+    return float(min(repeated)) if repeated else float(min(gaps))
 
 
 def main() -> int:
