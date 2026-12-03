@@ -22,11 +22,19 @@ from run_volume import VolumeMaker  # noqa: E402
 
 
 class FakeGate:
-    def __init__(self, width: float = 1.0) -> None:
+    def __init__(self, width: float = 1.0, quotable: bool = True, state: str = "RTH") -> None:
         self.width = width
+        self.quotable = quotable
+        self.state = state
 
     def width_signal(self, symbol: str, ts_ms: int, side: str) -> float:
         return self.width
+
+    def state_quotable(self, symbol: str, ts_ms: int) -> bool:
+        return self.quotable
+
+    def market_state(self, ts_ms: int, symbol: str) -> str:
+        return self.state
 
 
 class FakeClient:
@@ -63,10 +71,11 @@ INSTRUMENT = Instrument(
 )
 
 
-def make(width: float = 1.0, levels: int = 2) -> tuple[VolumeMaker, FakeClient]:
+def make(width: float = 1.0, levels: int = 2, quotable: bool = True,
+         state: str = "RTH") -> tuple[VolumeMaker, FakeClient]:
     client = FakeClient()
     maker = VolumeMaker(
-        gate=FakeGate(width),
+        gate=FakeGate(width, quotable, state),
         client=client,
         instruments={"T": INSTRUMENT},
         symbols=["T"],
@@ -167,3 +176,24 @@ def test_a_symbol_outside_the_matrix_takes_its_orders_down(monkeypatch):
     asyncio.run(maker.on_book(book("100.00", "100.02")))
 
     assert client.cancelled, "a symbol with no cell must not leave orders resting"
+
+
+def test_a_state_without_a_usable_model_is_not_quoted(monkeypatch):
+    monkeypatch.setattr("run_volume.time.time", lambda: 1_000_000.0)
+    maker, client = make(quotable=False)
+
+    asyncio.run(maker.on_book(book("100.00", "100.02")))
+
+    assert not client.placed, "a state with no usable model must not be quoted"
+    assert maker.state_vetoed == 1
+
+
+def test_rth_only_does_not_quote_outside_rth(monkeypatch):
+    monkeypatch.setattr("run_volume.time.time", lambda: 1_000_000.0)
+    maker, client = make(state="PRE")
+    maker.rth_only = True
+
+    asyncio.run(maker.on_book(book("100.00", "100.02")))
+
+    assert not client.placed, "outside RTH the maker must be idle"
+    assert maker.outside_window == 1

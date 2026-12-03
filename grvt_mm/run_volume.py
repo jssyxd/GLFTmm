@@ -94,6 +94,8 @@ class VolumeMaker:
         tox_gate_bps: float = 15.0,
         tox_gate_ms: int = 3000,
         stale_ms: int = 2000,
+        require_usable_state: bool = True,
+        rth_only: bool = False,
     ) -> None:
         self.gate = gate
         self.client = client
@@ -123,10 +125,14 @@ class VolumeMaker:
         self.tox_gate_bps = tox_gate_bps
         self.tox_gate_ms = tox_gate_ms
         self.stale_ms = stale_ms
+        self.require_usable_state = require_usable_state
+        self.rth_only = rth_only
         self.frozen_until: dict[str, int] = {symbol: 0 for symbol in symbols}
         self._last_book_ms: dict[str, int] = {symbol: 0 for symbol in symbols}
         self.kills = 0
         self.tox_blocks = 0
+        self.state_vetoed = 0
+        self.outside_window = 0
 
         self.orders: dict[tuple[str, str, int], LevelOrder] = {}
         self._last_ms: dict[tuple[str, str, int], int] = {}
@@ -214,6 +220,20 @@ class VolumeMaker:
 
         frozen = self.frozen_until.get(symbol, 0)
         if now_ms < frozen:
+            await self._cancel_symbol(symbol)
+            return
+
+        # The trading window is a state, not a consequence of which model
+        # happens to be trained. Outside RTH the maker is idle by design.
+        if self.rth_only and self.gate.market_state(now_ms, symbol) != "RTH":
+            self.outside_window += 1
+            await self._cancel_symbol(symbol)
+            return
+
+        # A state with no usable model has no evidence, and the live record
+        # says quoting there loses. Nothing is quoted until one is trained.
+        if self.require_usable_state and not self.gate.state_quotable(symbol, now_ms):
+            self.state_vetoed += 1
             await self._cancel_symbol(symbol)
             return
 
@@ -510,7 +530,7 @@ class VolumeMaker:
             f"rate={rate:.0f} USDT/h fee={self.fee:.5f} realised={(-self.fee):.5f} "
             f"unrealised={unreal:+.4f} realised={float(self.realised):+.4f} resting={len(self.orders)} "
             f"placed={self.placed} cancelled={self.cancelled} refused={self.refused} "
-            f"rate_limited={self._rate_limited} kills={self.kills} tox={self.tox_blocks}"
+            f"rate_limited={self._rate_limited} kills={self.kills} tox={self.tox_blocks} vetoed={self.state_vetoed}"
         )
 
 
@@ -589,6 +609,8 @@ async def run(args: argparse.Namespace) -> None:
         tox_gate_bps=args.tox_gate_bps,
         tox_gate_ms=args.tox_gate_ms,
         stale_ms=args.stale_ms,
+        require_usable_state=not args.allow_unusable_state,
+        rth_only=args.rth_only,
     )
 
     await maker.start()
@@ -652,6 +674,10 @@ def parse() -> argparse.Namespace:
     p.add_argument("--tox-gate-bps", type=float, default=15.0)
     p.add_argument("--tox-gate-ms", type=int, default=3000)
     p.add_argument("--stale-ms", type=int, default=2000)
+    p.add_argument("--rth-only", action="store_true",
+                   help="quote only while the market state is RTH")
+    p.add_argument("--allow-unusable-state", action="store_true",
+                   help="quote a state whose models are all unusable (measured to lose)")
     p.add_argument("--leverage", type=int, default=3)
     p.add_argument("--capacity-frac", type=float, default=0.5)
     p.add_argument("--minutes", type=float, default=1440.0)

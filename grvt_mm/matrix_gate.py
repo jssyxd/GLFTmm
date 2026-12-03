@@ -297,6 +297,27 @@ class MatrixGate:
             return 1.0
         return 1.5
 
+    def state_quotable(self, symbol: str, ts_ms: int) -> bool:
+        """Whether a state has any usable direction model at all.
+
+        A state with no usable model has no evidence either way, and the live
+        record is unambiguous about what quoting there costs: every net loss
+        was made in such a state, and every net gain in a state with one.
+        The check is per state, not per side, because a state with one usable
+        direction still has a book worth quoting on the other side, wider.
+        """
+        state = self.market_state(ts_ms, symbol)
+        if symbol not in self.symbols:
+            return False
+        cells = self.symbols[symbol].cells_for(DIRECTION, state)
+        if not cells:
+            return False
+        cell = min(cells, key=lambda c: c.horizon_s)
+        if not cell.trained:
+            return False
+        models = (cell.metrics or {}).get("models") or {}
+        return any((m or {}).get("usable") for m in models.values())
+
     def toxicity_verdict(self, symbol: str, ts_ms: int, horizon_s: int) -> Verdict:
         """Whether the toxicity gate for a symbol and state may be relied on."""
         state = self.market_state(ts_ms, symbol)
