@@ -253,9 +253,6 @@ def load_telemetry(host: str, root: Path) -> list[dict]:
 
     for kind, sub in (("fill", "fills"), ("order", "orders"), ("tox", "tox")):
         for path in sorted((tel / sub).glob("*.jsonl")) if (tel / sub).is_dir() else []:
-            # per-file running position for venue-sourced fills (they carry the
-            # filled size, not the position after it)
-            running_inv: dict[str, float] = {}
             for rec in read_jsonl(path):
                 ts = int(rec.get("ts") or 0)
                 if not ts:
@@ -287,9 +284,11 @@ def load_telemetry(host: str, root: Path) -> list[dict]:
                         side = str(rec.get("side") or "")
                         size = float(rec.get("size") or 0.0)
                         delta = size if side == "buy" else -size
-                        pos = running_inv.get(str(rec.get("symbol") or ""), 0.0) + delta
-                        running_inv[str(rec.get("symbol") or "")] = pos
-                        inv_after = pos
+                        # the venue reports the order, not the position after it.
+                        # Accumulating would anchor on whichever record happened to
+                        # be first in the file and drift across a restart, so the
+                        # field is left explicitly unknown instead of invented.
+                        inv_after = float("nan")
                         notional = float(rec.get("quote") or 0.0) or (
                             abs(delta) * float(rec.get("price") or mid or 0.0))
                     r.update(
