@@ -33,3 +33,69 @@ def test_reducing_order_is_never_margin_blocked():
         assert order_adds_inventory("sell", inv) is False
     for inv in (-0.4455, -1.0, -100.0):
         assert order_adds_inventory("buy", inv) is False
+
+
+class _VenueRejects:
+    """Signer that rejects every place() the way Lighter's margin check does."""
+
+    def __init__(self, msg):
+        self.msg = msg
+        self.placed = 0
+
+    async def place(self, order):
+        self.placed += 1
+        raise RuntimeError(f"place failed: exchange rejected: {self.msg}")
+
+
+def _reconcile_self(signer):
+    import types
+    from collections import Counter
+
+    self = types.SimpleNamespace()
+    self.signer = signer
+    self.args = types.SimpleNamespace(simple_requote=False, max_open_orders=0,
+                                      requote_min_ms=2500, live=True)
+    self.live_available = 0.0          # local guard passes; the venue is the judge
+    self._dirty_markets = set()
+    self._dirty_at = {}
+    self._log_order = lambda *a, **k: None
+    return self
+
+
+def _state():
+    import types
+    from collections import Counter
+
+    st = types.SimpleNamespace()
+    st.p = types.SimpleNamespace(market_id=15, symbol="NVDA", price_decimals=2,
+                                 size_decimals=4)
+    st.orders, st.pending_free_at, st.last_requote_ms = {}, {}, {}
+    st.stats, st.inv, st.books = Counter(), 0.0, []
+    return st
+
+
+def test_venue_margin_rejection_is_a_counted_skip_not_a_step_failure():
+    """Lighter answers 21739 when its own margin check disagrees with the local
+    estimate; that must not abort the step (each abort loses a requote)."""
+    import asyncio
+    import run_mm
+
+    signer = _VenueRejects("code=21739 message='not enough margin to create the order'")
+    st = _state()
+    asyncio.run(run_mm.MarketMaker.reconcile(_reconcile_self(signer), st, "sell", 148.0, 0.0709,
+                                    1_000_000))
+    assert signer.placed == 1
+    assert st.stats["venue_margin_rejects"] == 1
+    assert st.orders == {}
+
+
+def test_other_venue_rejections_still_raise():
+    import asyncio
+    import pytest
+    import run_mm
+
+    signer = _VenueRejects("code=21706 message='invalid order base or quote amount'")
+    st = _state()
+    with pytest.raises(RuntimeError):
+        asyncio.run(run_mm.MarketMaker.reconcile(_reconcile_self(signer), st, "sell", 148.0, 0.05,
+                                        1_000_000))

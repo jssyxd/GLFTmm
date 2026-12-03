@@ -682,7 +682,18 @@ class MarketMaker:
         o = Order(market_id=p.market_id, symbol=p.symbol, side=side, price=price, size=size,
                   client_id=int(time.time() * 1000) % 2**31,
                   meta={"price_decimals": p.price_decimals, "size_decimals": p.size_decimals})
-        await self.signer.place(o)
+        try:
+            await self.signer.place(o)
+        except Exception as e:
+            # The venue's margin requirement is not the local 0.6*notional estimate:
+            # with a position open it stacks, so an order the guard allowed comes
+            # back 21739 ("not enough margin").  That is a skip, not a step failure:
+            # counting it keeps the requote loop alive and the telemetry honest.
+            if "21739" in str(e):
+                st.stats["venue_margin_rejects"] += 1
+                st.pending_free_at[side] = now_ms + self.args.requote_min_ms
+                return
+            raise
         self._log_order(st, side, "place", price, size, "quote")
         st.orders[side] = o
         st.last_requote_ms[side] = now_ms

@@ -113,6 +113,19 @@ class Config:
     min_pos: int = MIN_POS
     allow_small: bool = False
     params_file: str = "params/params.json"
+    backend: str = "numpy"
+    n_rounds: int = 0
+    n_bins: int = 0
+    lgbm_jobs: int = 2
+    val_frac: float = 0.15
+    test_frac: float = 0.15
+    min_oos_pos: int = 20
+    min_rows_tox: int = 1500
+    min_pos_tox: int = 50
+    k_mode: str = "fixed"
+    target_pos_rate: float = 0.10
+    shard_index: int = 0
+    shard_count: int = 1
 
 
 @dataclass
@@ -247,25 +260,51 @@ def purge_cross_window(ts: np.ndarray, label_ts: np.ndarray, boundaries: np.ndar
     return keep
 
 
+def _symbol_tick(cfg: Config, symbol: str) -> float | None:
+    """Venue tick from the registry's price_decimals, not from the tape.
+
+    A perp whose price_decimals is 2 trades on 0.01; taking the smallest gap
+    observed on the tape lets one stray quote redefine the grid.
+    """
+    if not cfg.params_file or not os.path.exists(cfg.params_file):
+        return None
+    try:
+        with open(cfg.params_file, encoding="utf-8") as fh:
+            blob = json.load(fh)
+    except Exception:
+        return None
+    raw = (blob.get("markets") or {}).get(f"{cfg.venue}:{symbol}")
+    if not raw:
+        return None
+    try:
+        return float(10.0 ** -int(raw["price_decimals"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def load_symbol_data(cfg: Config, symbol: str) -> SymbolData:
     # The recording is parsed once and used for both the direction rows and the
     # toxicity events: a second parse of the JSONL is the dominant cost of a
     # symbol.
     bdf, tdf = F.load_recording(cfg.root, cfg.venue, symbol)
+    tick = _symbol_tick(cfg, symbol)
     direction = F.build_dataset(bdf, tdf, symbol, grid_ms=cfg.grid_ms,
-                                 horizon_s=cfg.horizon_s, k_bps=cfg.k_bps)
+                                 horizon_s=cfg.horizon_s, k_bps=cfg.k_bps,
+                                 tick=tick, k_mode=cfg.k_mode,
+                                 target_pos_rate=cfg.target_pos_rate)
     if not direction.empty and "session" not in direction.columns:
         direction = attach_session(direction, symbol)
-    events, meta = TOX.build_events(bdf, tdf, symbol, cfg.horizons, cfg.k_bps or None)
+    dir_k = direction.attrs.get("k_bps") if hasattr(direction, "attrs") else None
+    # Toxicity labels share the direction k, so a cell's two halves are scaled
+    # by the same definition of "a move".
+    events, meta = TOX.build_events(bdf, tdf, symbol, cfg.horizons,
+                                    dir_k or (cfg.k_bps or None), tick=tick)
     if not events.empty:
         events = attach_session(events, symbol)
     k = meta.get("k_bps")
-    # the direction labels and the toxicity labels are scaled by different k:
-    # each is recorded on its own cell so a cell's provenance is verifiable.
-    dir_k = direction.attrs.get("k_bps") if hasattr(direction, "attrs") else None
-    ts_max = int(direction["ts"].max()) if not direction.empty and "ts" in direction else None
+    ts_max = int(bdf["ts"].max()) if not bdf.empty else None
     bounds = (state_boundaries(symbol, int(direction["ts"].min()), ts_max)
-              if ts_max is not None else np.empty(0, dtype=np.int64))
+              if ts_max is not None and not direction.empty else np.empty(0, dtype=np.int64))
     return SymbolData(symbol=symbol, direction=direction, events=events,
                       k_bps=float(dir_k) if dir_k else (float(k) if k else None),
                       tox_k_bps=float(k) if k else None,
@@ -375,12 +414,19 @@ def _fill_direction(cfg: Config, cell: Cell) -> None:
         cell.metrics = {"venue": cfg.venue, "symbol": cell.symbol, "state": cell.state,
                         "kind": DIRECTION, "rows": 0, "split": 0, "span_h": 0.0,
                         "smoke": False, "label_rate": {}, "models": {},
-                        "horizon_s": cell.horizon_s, "k_bps": cell.k_bps, "usable": False}
+                        "horizon_s": cell.horizon_s, "k_bps": cell.k_bps,
+                        "usable": False,
+                        "usable_sides": {"y_up": False, "y_down": False}}
         cell.path = _rel(cfg, os.path.join(out_dir, "metrics.json"))
         _write_json(os.path.join(out_dir, "metrics.json"), cell.metrics)
         return
     res = T.fit_symbol(sub, cell.symbol, T.DEFAULT_PARAMS, cfg.allow_small,
-                       cfg.min_rows, cfg.min_pos, "numpy")
+                       cfg.min_rows, cfg.min_pos, cfg.backend,
+                       embargo_ms=int(cfg.horizon_s * 1000),
+                       val_frac=cfg.val_frac, test_frac=cfg.test_frac,
+                       min_oos_pos=cfg.min_oos_pos,
+                       n_rounds=cfg.n_rounds or None, n_bins=cfg.n_bins or None,
+                       lgbm_jobs=cfg.lgbm_jobs)
     models: dict[str, dict] = {}
     for target in DIRECTION_TARGETS:
         m = dict(res["models"].get(target) or {})
@@ -389,16 +435,22 @@ def _fill_direction(cfg: Config, cell: Cell) -> None:
             m.setdefault("skipped", "no model")
             models[target] = m
             continue
-        path = os.path.join(out_dir, f"{target}.json")
-        # The saved meta carries `usable` explicitly: the repo's loader reads a
-        # missing key as usable, so a cell whose model was rejected would be
-        # loaded as a working gate.
-        booster.save(path, meta={"venue": cfg.venue, "symbol": cell.symbol,
-                                 "target": target, "kind": DIRECTION, "state": cell.state,
-                                 "k_bps": cell.k_bps, "horizon_s": cell.horizon_s,
-                                 "grid_ms": cfg.grid_ms, "threshold": m.get("threshold"),
-                                 "usable": bool(m.get("usable", False)),
-                                 "trained_at_ms": _now_ms()})
+        if cfg.backend == "lightgbm":
+            # LightGBM's Booster has no meta argument; the verdict lives in
+            # metrics.json, and run_mm reads the .txt with lgb.Booster.
+            path = os.path.join(out_dir, f"{target}.txt")
+            booster.save_model(path)
+        else:
+            path = os.path.join(out_dir, f"{target}.json")
+            # The saved meta carries `usable` explicitly: the repo's loader reads
+            # a missing key as usable, so a cell whose model was rejected would
+            # be loaded as a working gate.
+            booster.save(path, meta={"venue": cfg.venue, "symbol": cell.symbol,
+                                     "target": target, "kind": DIRECTION, "state": cell.state,
+                                     "k_bps": cell.k_bps, "horizon_s": cell.horizon_s,
+                                     "grid_ms": cfg.grid_ms, "threshold": m.get("threshold"),
+                                     "usable": bool(m.get("usable", False)),
+                                     "trained_at_ms": _now_ms()})
         m["path"] = _rel(cfg, path)
         models[target] = m
         cell.models[target] = m["path"]
@@ -406,18 +458,27 @@ def _fill_direction(cfg: Config, cell: Cell) -> None:
 
     ts = sub["ts"].to_numpy()
     split = int(res.get("split") or 0)
+    n_test = int(res.get("split_test") or 0)
+    # Per-side verdict: the live loop gates each side independently, so a cell
+    # with a usable y_down and an unusable y_up must not be reported as a
+    # whole-cell failure. `usable` stays as "at least one side".
+    usable_sides = {t: bool((models.get(t) or {}).get("usable")) for t in DIRECTION_TARGETS}
+    usable = bool(cell.trained and any(usable_sides.values()))
+    test_start = len(ts) - n_test if 0 < n_test < len(ts) else None
     # The horizon and the k that scaled the labels are part of the cell's
     # provenance: a cell trained at 5 s must not be loadable as a 15 s cell.
-    usable = bool(cell.trained and models
-                  and all(models.get(t, {}).get("usable") for t in DIRECTION_TARGETS))
     cell.metrics = {
         "venue": cfg.venue, "symbol": cell.symbol, "state": cell.state,
         "kind": DIRECTION, "rows": int(res.get("rows", len(sub))), "split": split,
         "span_h": float(res.get("span_h", 0.0)), "smoke": bool(res.get("smoke", False)),
         "label_rate": {k: float(v) for k, v in (res.get("label_rate") or {}).items()},
         "train_ts_end_ms": int(ts[split - 1]) if 0 < split <= len(ts) else None,
-        "test_ts_start_ms": int(ts[split]) if 0 < split < len(ts) else None,
-        "horizon_s": cell.horizon_s, "k_bps": cell.k_bps, "usable": usable,
+        "val_ts_start_ms": int(ts[split]) if 0 < split < len(ts) else None,
+        "test_ts_start_ms": int(ts[test_start]) if test_start is not None else None,
+        "embargo_ms": int(cfg.horizon_s * 1000),
+        "val_frac": cfg.val_frac, "test_frac": cfg.test_frac,
+        "horizon_s": cell.horizon_s, "k_bps": cell.k_bps,
+        "usable": usable, "usable_sides": usable_sides,
         "models": models,
     }
     cell.path = _rel(cfg, os.path.join(out_dir, "metrics.json"))
@@ -436,7 +497,10 @@ def _fill_toxicity(cfg: Config, cell: Cell) -> None:
     out_dir = cell_dir(cfg, cell.symbol, cell.state, TOXICITY)
     os.makedirs(out_dir, exist_ok=True)
     res = TOX.train_one(sub, cell.symbol, cfg.venue, int(cell.horizon_s), cfg.allow_small,
-                         save_dir=out_dir, k_bps=cell.k_bps)
+                         save_dir=out_dir, k_bps=cell.k_bps,
+                         min_rows=cfg.min_rows_tox, min_pos=cfg.min_pos_tox,
+                         val_frac=cfg.val_frac, test_frac=cfg.test_frac,
+                         n_rounds=cfg.n_rounds or None, n_bins=cfg.n_bins or None)
     res.pop("model_path", None)
     res["path"] = ""
     cell.metrics = dict(res)
@@ -461,9 +525,14 @@ def _fill_toxicity(cfg: Config, cell: Cell) -> None:
     cell.metrics["usable"] = bool(res.get("usable"))
     ts = sub["ts"].to_numpy()
     ntr = int(res.get("train_rows") or 0)
+    nva = int(res.get("val_rows") or 0)
     nte = int(res.get("test_rows") or 0)
     cell.metrics["train_ts_end_ms"] = int(ts[ntr - 1]) if ntr > 0 else None
+    cell.metrics["val_ts_start_ms"] = int(ts[ntr]) if 0 < ntr < len(ts) else None
     cell.metrics["test_ts_start_ms"] = int(ts[len(ts) - nte]) if nte > 0 else None
+    cell.metrics["embargo_ms"] = int(cell.horizon_s) * 1000
+    cell.metrics["val_frac"] = cfg.val_frac
+    cell.metrics["test_frac"] = cfg.test_frac
 
 
 def write_kind_metrics(cfg: Config, cells: list[Cell]) -> None:
@@ -527,6 +596,7 @@ def cell_entry(cell: Cell) -> dict:
         # default: a loader that reads a missing key as "usable" would turn an
         # empty cell into an ungated maker.
         "usable": bool(cell.metrics.get("usable", False)) if cell.metrics else False,
+        "usable_sides": (cell.metrics.get("usable_sides") if cell.metrics else None),
         "k_bps": cell.k_bps,
         "skipped": cell.skipped,
         "path": cell.path,
@@ -541,11 +611,13 @@ def cell_entry(cell: Cell) -> dict:
 def _summary(cells: list[Cell]) -> dict:
     by_state: dict[str, dict] = {}
     for c in cells:
-        b = by_state.setdefault(c.state, {"cells": 0, "trained": 0})
+        b = by_state.setdefault(c.state, {"cells": 0, "trained": 0, "usable": 0})
         b["cells"] += 1
         b["trained"] += 1 if c.trained else 0
+        b["usable"] += 1 if (c.metrics or {}).get("usable") else 0
     return {"cells": len(cells),
             "trained": sum(1 for c in cells if c.trained),
+            "usable": sum(1 for c in cells if (c.metrics or {}).get("usable")),
             "by_state": by_state}
 
 
@@ -624,17 +696,23 @@ def _known_symbols(cfg: Config) -> dict[str, str]:
 
 def resolve_symbols(cfg: Config) -> list[str]:
     if cfg.symbols and cfg.symbols != ["all"]:
-        return [s.strip() for s in cfg.symbols if s.strip()]
-    base = os.path.join(cfg.root, cfg.venue)
-    if not os.path.isdir(base):
-        return []
-    known = _known_symbols(cfg)
-    out = []
-    for d in sorted(os.listdir(base)):
-        if not os.path.isdir(os.path.join(base, d)):
-            continue
-        out.append(known.get(d) or known.get(d.replace("_", "/")) or d)
-    return out
+        syms = [s.strip() for s in cfg.symbols if s.strip()]
+    else:
+        base = os.path.join(cfg.root, cfg.venue)
+        if not os.path.isdir(base):
+            return []
+        known = _known_symbols(cfg)
+        syms = []
+        for d in sorted(os.listdir(base)):
+            if not os.path.isdir(os.path.join(base, d)):
+                continue
+            syms.append(known.get(d) or known.get(d.replace("_", "/")) or d)
+    # A shard is a contiguous slice of the sorted list. Each kernel owns a few
+    # symbols and can finish inside the session limit; the venue index is
+    # rebuilt from whatever the shards wrote.
+    n = max(1, cfg.shard_count)
+    i = min(max(0, cfg.shard_index), n - 1)
+    return syms[i::n]
 
 
 def parse_args(argv=None) -> Config:
@@ -654,6 +732,25 @@ def parse_args(argv=None) -> Config:
     ap.add_argument("--allow-small", action="store_true")
     ap.add_argument("--params-file", default="params/params.json",
                     help="screening registry used to map a recording dir to its symbol")
+    ap.add_argument("--backend", default="numpy", choices=["numpy", "lightgbm"],
+                    help="numpy = bundled GBDT; lightgbm = multi-threaded, for full tape runs")
+    ap.add_argument("--n-rounds", type=int, default=0, help="0 = bundled default")
+    ap.add_argument("--n-bins", type=int, default=0, help="0 = bundled default")
+    ap.add_argument("--lgbm-jobs", type=int, default=2)
+    ap.add_argument("--val-frac", type=float, default=0.15)
+    ap.add_argument("--test-frac", type=float, default=0.15)
+    ap.add_argument("--min-oos-pos", type=int, default=20,
+                    help="minimum test positives before a direction side is usable")
+    ap.add_argument("--min-rows-tox", type=int, default=1500,
+                    help="toxicity row gate; lower it when the tape is short")
+    ap.add_argument("--min-pos-tox", type=int, default=50)
+    ap.add_argument("--k-mode", default="fixed", choices=["fixed", "rate"],
+                    help="rate = choose k from the target positive rate")
+    ap.add_argument("--target-pos-rate", type=float, default=0.10)
+    ap.add_argument("--shard-index", type=int, default=0,
+                    help="0-based shard of the symbol list")
+    ap.add_argument("--shard-count", type=int, default=1,
+                    help="split symbols into this many shards")
     a = ap.parse_args(argv)
     states = [s.strip() for s in a.states.split(",") if s.strip()]
     return Config(
@@ -663,7 +760,12 @@ def parse_args(argv=None) -> Config:
         horizons=[int(x) for x in a.horizons.split(",") if x.strip()],
         grid_ms=a.grid_ms, horizon_s=a.horizon_s, k_bps=a.k_bps,
         min_rows=a.min_rows, min_pos=a.min_pos, allow_small=a.allow_small,
-        params_file=a.params_file,
+        params_file=a.params_file, backend=a.backend,
+        n_rounds=a.n_rounds, n_bins=a.n_bins, lgbm_jobs=a.lgbm_jobs,
+        val_frac=a.val_frac, test_frac=a.test_frac, min_oos_pos=a.min_oos_pos,
+        min_rows_tox=a.min_rows_tox, min_pos_tox=a.min_pos_tox,
+        k_mode=a.k_mode, target_pos_rate=a.target_pos_rate,
+        shard_index=a.shard_index, shard_count=max(1, a.shard_count),
     )
 
 
@@ -688,6 +790,9 @@ def main() -> int:
             registry.add(cell)
             print_cell(cfg, cell)
         write_symbol_matrix(cfg, sym, cells)
+        # Rebuild the venue index after every symbol: a timeout then leaves a
+        # readable, consistent index for everything completed so far.
+        write_venue_matrix(cfg, registry)
 
     path = write_venue_matrix(cfg, registry)
     cells = registry.cells()

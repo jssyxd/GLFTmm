@@ -90,14 +90,64 @@ def pick_threshold(y: np.ndarray, p: np.ndarray, target_precision: float = 0.45,
                                 "met_bar": False}
 
 
+def _chrono_masks(ts: np.ndarray, embargo_ms: int, val_frac: float,
+                  test_frac: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Train / validation / test masks on a chronological split with an embargo.
+
+    The embargo removes train rows whose label window would reach into the
+    validation block: with a 5 s label, the last train row must sit at least 5 s
+    before the first validation timestamp. A plain 70/30 index split left the
+    tail of train labelled by test-period prices.
+    """
+    n = len(ts)
+    val_frac = min(max(val_frac, 0.0), 0.45)
+    test_frac = min(max(test_frac, 0.05), 0.45)
+    i1 = int(n * (1.0 - val_frac - test_frac))
+    i2 = int(n * (1.0 - test_frac))
+    i1 = min(max(i1, 1), n - 2)
+    i2 = min(max(i2, i1 + 1), n - 1)
+    cut1, cut2 = int(ts[i1]), int(ts[i2])
+    tr = ts < (cut1 - int(embargo_ms))
+    va = (ts >= cut1) & (ts < cut2)
+    te = ts >= cut2
+    return tr, va, te, i1
+_LGB_ALIASES = {
+    "min_child_samples": "min_data_in_leaf",
+    "subsample": "bagging_fraction",
+    "subsample_freq": "bagging_freq",
+    "colsample_bytree": "feature_fraction",
+    "reg_lambda": "lambda_l2",
+    "n_jobs": "num_threads",
+}
+
+
+def _lgb_params(params: dict, jobs: int) -> dict:
+    """Map the sklearn-style defaults onto lgb.train's native parameter names."""
+    out: dict = {}
+    for key, value in params.items():
+        if key in ("n_estimators", "verbose"):
+            continue
+        out[_LGB_ALIASES.get(key, key)] = value
+    out["num_threads"] = int(jobs)
+    out["verbosity"] = -1
+    return out
+
+
 def fit_symbol(df: pd.DataFrame, symbol: str, params: dict, allow_small: bool,
-               min_rows: int, min_pos: int, backend: str = "numpy") -> dict | None:
+               min_rows: int, min_pos: int, backend: str = "numpy",
+               embargo_ms: int = 0, val_frac: float = 0.15,
+               test_frac: float = 0.15, min_oos_pos: int = 20,
+               n_rounds: int | None = None, n_bins: int | None = None,
+               lgbm_jobs: int = 2) -> dict | None:
     df = df.sort_values("ts").reset_index(drop=True)
     X = df[F.FEATURES].to_numpy(dtype=np.float32)
-    split = int(len(df) * 0.70)
+    ts = df["ts"].to_numpy()
+    tr_m, va_m, te_m, split = _chrono_masks(ts, embargo_ms, val_frac, test_frac)
     out = {"symbol": symbol, "rows": int(len(df)), "split": split,
+           "split_val": int(va_m.sum()), "split_test": int(te_m.sum()),
            "span_h": float((df["ts"].iloc[-1] - df["ts"].iloc[0]) / 3.6e6),
-           "label_rate": {}, "models": {}, "smoke": bool(len(df) < min_rows or allow_small and False)}
+           "label_rate": {}, "models": {},
+           "smoke": bool(len(df) < min_rows)}
 
     for target in ("y_up", "y_down"):
         y = df[target].to_numpy(dtype=np.int8)
@@ -107,24 +157,42 @@ def fit_symbol(df: pd.DataFrame, symbol: str, params: dict, allow_small: bool,
             out["models"][target] = {"skipped": f"insufficient data rows={len(df)} pos={npos} "
                                                 f"(need rows>={min_rows}, pos>={min_pos})"}
             continue
-        Xtr, ytr = X[:split], y[:split]
-        Xte, yte = X[split:], y[split:]
-        if len(np.unique(ytr)) < 2:
-            out["models"][target] = {"skipped": "train split has a single class"}
+        Xtr, ytr = X[tr_m], y[tr_m]
+        Xva, yva = X[va_m], y[va_m]
+        Xte, yte = X[te_m], y[te_m]
+        if (len(Xtr) < 100 or len(Xva) < 50 or len(Xte) < 50
+                or len(np.unique(ytr)) < 2 or len(np.unique(yva)) < 2):
+            out["models"][target] = {
+                "skipped": f"split degenerate train={len(Xtr)} val={len(Xva)} test={len(Xte)}"}
             continue
         if backend == "lightgbm":
             import lightgbm as lgb
-            clf = lgb.LGBMClassifier(**params)
-            clf.fit(Xtr, ytr, eval_set=[(Xte, yte)], eval_metric="auc",
-                    callbacks=[lgb.early_stopping(30, verbose=False), lgb.log_evaluation(0)])
-            p_te = clf.predict_proba(Xte)[:, 1]
-            p_tr = clf.predict_proba(Xtr)[:, 1]
-            best_iter = int(getattr(clf, "best_iteration_", 0) or params["n_estimators"])
-            importance = dict(sorted(zip(F.FEATURES, [float(x) for x in clf.feature_importances_]),
-                                     key=lambda kv: -kv[1])[:8])
-            booster = clf.booster_
+            # Native API: the sklearn wrapper needs scikit-learn, and this
+            # pipeline only needs a Booster.
+            p = _lgb_params(params, lgbm_jobs)
+            dtr = lgb.Dataset(Xtr, label=ytr, feature_name=F.FEATURES,
+                              free_raw_data=False)
+            dva = lgb.Dataset(Xva, label=yva, reference=dtr, free_raw_data=False)
+            booster = lgb.train(p, dtr, num_boost_round=int(params.get("n_estimators", 200)),
+                                valid_sets=[dva], valid_names=["val"],
+                                callbacks=[lgb.early_stopping(30, verbose=False),
+                                           lgb.log_evaluation(0)])
+            p_va = booster.predict(Xva)
+            p_te = booster.predict(Xte)
+            p_tr = booster.predict(Xtr)
+            best_iter = int(getattr(booster, "best_iteration", 0)
+                            or params.get("n_estimators", 200))
+            importance = dict(sorted(
+                zip(F.FEATURES, [float(x) for x in booster.feature_importance("gain")]),
+                key=lambda kv: -kv[1])[:8])
         else:
-            booster = gbdt.StumpBooster().fit(Xtr, ytr, Xte, yte, F.FEATURES)
+            kw = {}
+            if n_rounds:
+                kw["n_rounds"] = int(n_rounds)
+            if n_bins:
+                kw["n_bins"] = int(n_bins)
+            booster = gbdt.StumpBooster(**kw).fit(Xtr, ytr, Xva, yva, F.FEATURES)
+            p_va = booster.predict_proba(Xva)
             p_te = booster.predict_proba(Xte)
             p_tr = booster.predict_proba(Xtr)
             best_iter = len(booster.trees)
@@ -133,27 +201,43 @@ def fit_symbol(df: pd.DataFrame, symbol: str, params: dict, allow_small: bool,
                 nm = F.FEATURES[t["f"]]
                 counts[nm] = counts.get(nm, 0) + 1
             importance = dict(sorted(counts.items(), key=lambda kv: -kv[1])[:8])
-        thr, pr = pick_threshold(yte, p_te)
+        # Threshold is chosen on validation, never on the rows the verdict is
+        # reported on.
+        thr, pr = pick_threshold(yva, p_va)
+        npos_te = int(yte.sum())
+        cut_rate = float((p_te >= thr).mean())
+        te_pred = p_te >= thr
+        tp = float((te_pred & (yte == 1)).sum())
+        te_prec = tp / max(1.0, float(te_pred.sum()))
+        te_rec = tp / max(1.0, float(npos_te))
         per_session = {}
         if "session" in df.columns:
-            sess_te = df["session"].iloc[split:].to_numpy()
+            sess_te = df["session"].to_numpy()[te_m]
             for s in np.unique(sess_te):
                 m = sess_te == s
-                if m.sum() >= 30:
+                if m.sum() >= 30 and len(np.unique(yte[m])) == 2:
                     per_session[str(s)] = {"n": int(m.sum()),
                                            "auc": auc(yte[m], p_te[m]),
                                            "rate": float(yte[m].mean())}
-        cut_rate = float((p_te >= thr).mean())
-        # A gate that fires 97% of the time is not a gate, it is a shutdown.
-        usable = bool(pr.get("met_bar", True)) and cut_rate <= 0.35
+        # The verdict must survive the untouched test block as well as validation:
+        # a val-only rule marked a 0.09-precision test cell as usable.
+        test_bar = bool(te_prec >= 0.45 and te_rec >= 0.20)
+        usable = (bool(pr.get("met_bar", True)) and test_bar
+                  and cut_rate <= 0.35 and npos_te >= min_oos_pos)
         out["models"][target] = {
             "usable": usable,
             "auc_train": auc(ytr, p_tr),
+            "auc_val": auc(yva, p_va),
             "auc_oos": auc(yte, p_te),
             "brier_oos": brier(yte, p_te),
             "base_rate_oos": float(yte.mean()),
+            "positives_oos": npos_te,
             "threshold": thr,
+            "threshold_source": "validation",
             "at_threshold": pr,
+            "test_at_threshold": {"precision": te_prec, "recall": te_rec,
+                                  "met_bar": test_bar,
+                                  "lift": te_prec / max(1e-9, float(yte.mean()))},
             "cut_rate": cut_rate,
             "best_iter": best_iter,
             "per_session": per_session,
@@ -179,6 +263,18 @@ def main() -> int:
     ap.add_argument("--allow-small", action="store_true")
     ap.add_argument("--backend", default="numpy", choices=["numpy", "lightgbm"],
                     help="numpy = bundled GBDT (no scipy); lightgbm for large datasets")
+    ap.add_argument("--embargo-s", type=float, default=5.0,
+                    help="gap between the train block and validation (the label horizon)")
+    ap.add_argument("--val-frac", type=float, default=0.15)
+    ap.add_argument("--test-frac", type=float, default=0.15)
+    ap.add_argument("--min-oos-pos", type=int, default=20,
+                    help="minimum positives in the test block before a side is usable")
+    ap.add_argument("--n-rounds", type=int, default=0, help="0 = StumpBooster default")
+    ap.add_argument("--n-bins", type=int, default=0, help="0 = StumpBooster default")
+    ap.add_argument("--lgbm-jobs", type=int, default=2)
+    ap.add_argument("--k-mode", default="fixed", choices=["fixed", "rate"],
+                    help="rate = pick k from the target positive rate")
+    ap.add_argument("--target-pos-rate", type=float, default=0.10)
     a = ap.parse_args()
 
     if a.symbols == "all":
@@ -205,11 +301,17 @@ def main() -> int:
     os.makedirs(a.out, exist_ok=True)
     summary = {}
     for sym in syms:
-        df = F.load_dataset(a.root, a.venue, sym, grid_ms=a.grid_ms, horizon_s=a.horizon_s, k_bps=a.k_bps)
+        df = F.load_dataset(a.root, a.venue, sym, grid_ms=a.grid_ms, horizon_s=a.horizon_s,
+                            k_bps=a.k_bps, k_mode=a.k_mode, target_pos_rate=a.target_pos_rate)
         if df.empty:
             print(f"[trainer] {sym}: no data, skip")
             continue
-        res = fit_symbol(df, sym, DEFAULT_PARAMS, a.allow_small, a.min_rows, a.min_pos, a.backend)
+        res = fit_symbol(df, sym, DEFAULT_PARAMS, a.allow_small, a.min_rows, a.min_pos,
+                         a.backend, embargo_ms=int(a.embargo_s * 1000),
+                         val_frac=a.val_frac, test_frac=a.test_frac,
+                         min_oos_pos=a.min_oos_pos,
+                         n_rounds=a.n_rounds or None, n_bins=a.n_bins or None,
+                         lgbm_jobs=a.lgbm_jobs)
         if res is None:
             continue
         d = os.path.join(a.out, a.venue, sym.replace("/", "_"))

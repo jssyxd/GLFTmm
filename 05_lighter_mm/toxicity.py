@@ -168,12 +168,13 @@ def _features_frame(bdf, tdf, q=None):
     return g, {"bts": bts, "bmid": bmid, "i0": i0, "big": big}
 
 
-def build_events(bdf, tdf, symbol: str, horizons: list[int], k_bps: float | None = None):
+def build_events(bdf, tdf, symbol: str, horizons: list[int], k_bps: float | None = None,
+                 tick: float | None = None):
     if tdf.empty or bdf.empty:
         return pd.DataFrame(), {}
     q = tdf["ts"].to_numpy()
     bmid = ((bdf["bb"] + bdf["ba"]) / 2.0).to_numpy()
-    tick = F._infer_tick(bdf)
+    tick = F._infer_tick(bdf, tick)
     tick_bps = tick / float(np.median(bmid)) * 1e4
     k = float(k_bps) if k_bps else max(3.0 * tick_bps, 3.0)
     g, aux = _features_frame(bdf, tdf, q)
@@ -234,29 +235,52 @@ def feature_set(name: str) -> list[str]:
 
 def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: bool = False,
               save_dir: str | None = None, k_bps: float | None = None,
-              features: list[str] | None = None) -> dict:
+              features: list[str] | None = None, min_rows: int | None = None,
+              min_pos: int | None = None, val_frac: float = 0.15,
+              test_frac: float = 0.15, n_rounds: int | None = None,
+              n_bins: int | None = None) -> dict:
     feats = list(features) if features else FEATURES
+    min_rows = MIN_ROWS if min_rows is None else int(min_rows)
+    min_pos = MIN_POS if min_pos is None else int(min_pos)
     out = {"symbol": symbol, "venue": venue, "horizon_s": h, "rows": int(len(g))}
     y_all = g[f"toxic_{h}s"]
-    if len(g) < MIN_ROWS and not allow_small:
-        out["skipped"] = f"insufficient rows={len(g)} < {MIN_ROWS}"
+    if len(g) < min_rows and not allow_small:
+        out["skipped"] = f"insufficient rows={len(g)} < {min_rows}"
         return out
     npos_all = int(y_all.sum())
-    if npos_all < MIN_POS and not allow_small:
-        out["skipped"] = f"insufficient positives={npos_all} < {MIN_POS}"
+    if npos_all < min_pos and not allow_small:
+        out["skipped"] = f"insufficient positives={npos_all} < {min_pos}"
         return out
 
-    cut_ts = int(g["ts"].iloc[int(0.7 * len(g))])
-    tr = g[g["ts"] < cut_ts - h * 1000]
-    te = g[g["ts"] >= cut_ts]
-    ytr, yte = tr[f"toxic_{h}s"].to_numpy(int), te[f"toxic_{h}s"].to_numpy(int)
-    if len(tr) < 200 or len(te) < 200 or len(np.unique(ytr)) < 2 or len(np.unique(yte)) < 2:
-        out["skipped"] = f"split degenerate train={len(tr)} test={len(te)}"
+    # Chronological train / validation / test. The h-second embargo between
+    # train and validation is the label horizon, so no train label is read from
+    # the block the threshold is chosen on.
+    n = len(g)
+    i1 = int(n * (1.0 - val_frac - test_frac))
+    i2 = int(n * (1.0 - test_frac))
+    i1 = min(max(i1, 1), n - 2)
+    i2 = min(max(i2, i1 + 1), n - 1)
+    cut1, cut2 = int(g["ts"].iloc[i1]), int(g["ts"].iloc[i2])
+    tr = g[g["ts"] < cut1 - h * 1000]
+    va = g[(g["ts"] >= cut1) & (g["ts"] < cut2)]
+    te = g[g["ts"] >= cut2]
+    ytr, yva, yte = (tr[f"toxic_{h}s"].to_numpy(int), va[f"toxic_{h}s"].to_numpy(int),
+                     te[f"toxic_{h}s"].to_numpy(int))
+    if (len(tr) < 100 or len(va) < 50 or len(te) < 50
+            or len(np.unique(ytr)) < 2 or len(np.unique(yva)) < 2
+            or len(np.unique(yte)) < 2):
+        out["skipped"] = f"split degenerate train={len(tr)} val={len(va)} test={len(te)}"
         return out
 
     Xtr = tr[feats].to_numpy(float)
+    Xva = va[feats].to_numpy(float)
     Xte = te[feats].to_numpy(float)
-    booster = gbdt.StumpBooster().fit(Xtr, ytr, Xte, yte, feats)
+    kw = {}
+    if n_rounds:
+        kw["n_rounds"] = int(n_rounds)
+    if n_bins:
+        kw["n_bins"] = int(n_bins)
+    booster = gbdt.StumpBooster(**kw).fit(Xtr, ytr, Xva, yva, feats)
     # how often each feature was actually picked as a split: the booster is greedy
     # (one stump per round, best gain wins), so a feature can be dropped without
     # changing the model at all if another one always out-gains it.
@@ -264,21 +288,34 @@ def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: boo
     for t in booster.trees:
         name = feats[t["f"]] if t["f"] < len(feats) else f"f{t['f']}"
         usage[name] = usage.get(name, 0) + 1
+    p_va = booster.predict_proba(Xva)
     p = booster.predict_proba(Xte)
     base = float(yte.mean())
-    thr, metrics = T.pick_threshold(yte, p, target_precision=max(0.45, 3.0 * base), min_recall=0.20)
+    base_va = float(yva.mean())
+    # The threshold is selected on validation and only measured on test.
+    thr, metrics = T.pick_threshold(yva, p_va,
+                                    target_precision=max(0.45, 3.0 * base_va),
+                                    min_recall=0.20)
     auc = T.auc(yte, p)
+    te_pred = p >= thr
+    te_tp = float((te_pred & (yte == 1)).sum())
+    te_prec = te_tp / max(1.0, float(te_pred.sum()))
+    te_rec = te_tp / max(1.0, float(yte.sum()))
 
     out.update({
-        "train_rows": int(len(tr)), "test_rows": int(len(te)),
-        "train_base": round(float(ytr.mean()), 4), "test_base": round(base, 4),
+        "train_rows": int(len(tr)), "val_rows": int(len(va)), "test_rows": int(len(te)),
+        "train_base": round(float(ytr.mean()), 4), "val_base": round(base_va, 4),
+        "test_base": round(base, 4),
         "positives": int(yte.sum()),
+        "auc_val": round(float(T.auc(yva, p_va)), 4),
         "auc": round(float(auc), 4), "brier": round(float(T.brier(yte, p)), 4),
-        "threshold": round(float(thr), 4), "pass_rate": round(float((p >= thr).mean()), 4),
+        "threshold": round(float(thr), 4), "threshold_source": "validation",
+        "pass_rate": round(float(te_pred.mean()), 4),
         "precision": round(float(metrics.get("precision", 0.0)), 4),
         "recall": round(float(metrics.get("recall", 0.0)), 4),
+        "test_precision": round(te_prec, 4), "test_recall": round(te_rec, 4),
         "met_bar": bool(metrics.get("met_bar")),
-        "lift": round(float(metrics.get("precision", 0.0)) / max(base, 1e-9), 3),
+        "lift": round(float(metrics.get("precision", 0.0)) / max(base_va, 1e-9), 3),
         "features": feats, "feature_usage": usage, "usable": False,
     })
     mk = te[f"markout_{h}s"].to_numpy(float)
@@ -301,13 +338,18 @@ def train_one(g: pd.DataFrame, symbol: str, venue: str, h: int, allow_small: boo
     # carries `usable`, and the live loader reads it from the file. Computing it
     # after booster.save() wrote the placeholder False made every saved model
     # claim to be unusable.
+    test_bar = bool(te_prec >= max(0.45, 3.0 * base) and te_rec >= 0.20)
+    out["test_met_bar"] = test_bar
+    out["test_lift"] = round(te_prec / max(base, 1e-9), 3)
     out["usable"] = bool(
         out.get("met_bar")
+        and test_bar
         and out.get("lift", 0) >= 3.0
         and out.get("auc_within_session", 0) >= 0.65
         and out.get("min_session_auc", 0) >= 0.50
         and out.get("pass_rate", 1) < 0.35
-        and out.get("recall", 0) >= 0.20)
+        and out.get("recall", 0) >= 0.20
+        and out.get("positives", 0) >= 20)
     if save_dir:
         os.makedirs(save_dir, exist_ok=True)
         path = os.path.join(save_dir, f"{venue}_{symbol.replace('/', '_')}_{h}s.json")
@@ -372,6 +414,12 @@ def main() -> int:
     ap.add_argument("--horizons", default="1,5,15,30")
     ap.add_argument("--k-bps", type=float, default=0.0, help="0 = auto max(3*tick,3bps)")
     ap.add_argument("--allow-small", action="store_true")
+    ap.add_argument("--min-rows", type=int, default=MIN_ROWS)
+    ap.add_argument("--min-pos", type=int, default=MIN_POS)
+    ap.add_argument("--val-frac", type=float, default=0.15)
+    ap.add_argument("--test-frac", type=float, default=0.15)
+    ap.add_argument("--n-rounds", type=int, default=0)
+    ap.add_argument("--n-bins", type=int, default=0)
     ap.add_argument("--out", default="artifacts/toxicity")
     ap.add_argument("--save-models", default="", help="dir for live-ready model files")
     ap.add_argument("--sessions", default="",
@@ -385,6 +433,9 @@ def main() -> int:
     ap.add_argument("--ablate-out", default="",
                     help="output file for --ablate (default <out>/ablation.json)")
     a = ap.parse_args()
+    train_kw = dict(min_rows=a.min_rows, min_pos=a.min_pos,
+                    val_frac=a.val_frac, test_frac=a.test_frac,
+                    n_rounds=a.n_rounds or None, n_bins=a.n_bins or None)
     horizons = [int(x) for x in a.horizons.split(",") if x.strip()]
 
     os.makedirs(a.out, exist_ok=True)
@@ -410,7 +461,8 @@ def main() -> int:
             sets = {}
             for name in ABLATION_SETS:
                 res = train_one(g, sym, a.venue, h, a.allow_small,
-                                k_bps=meta.get("k_bps"), features=feature_set(name))
+                                k_bps=meta.get("k_bps"), features=feature_set(name),
+                                **train_kw)
                 res.pop("features", None)
                 sets[name] = {"dropped": ABLATION_SETS[name], "kept": feature_set(name),
                               "auc": res.get("auc"), "auc_within_session": res.get("auc_within_session"),
@@ -449,7 +501,8 @@ def main() -> int:
             continue
         for h in horizons:
             res = train_one(g, sym, a.venue, h, a.allow_small,
-                            save_dir=(a.save_models or None), k_bps=meta.get("k_bps"))
+                            save_dir=(a.save_models or None), k_bps=meta.get("k_bps"),
+                            **train_kw)
             res["k_bps"] = meta.get("k_bps")
             with open(os.path.join(a.out, f"{a.venue}_{sym.replace('/', '_')}_{h}s.json"), "w") as fh:
                 json.dump(res, fh, indent=1)
